@@ -1,0 +1,61 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Nested Loop",
+      "Parallel Aware": false,
+      "Join Type": "Inner",
+      "Startup Cost": 0.3,
+      "Total Cost": 450.2,
+      "Plan Rows": 100,
+      "Plan Width": 48,
+      "Actual Startup Time": 0.05,
+      "Actual Total Time": 22.4,
+      "Actual Rows": 5000,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 23,
+      "Shared Read Blocks": 520,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Relation Name": "orders",
+          "Alias": "o",
+          "Startup Cost": 0.0,
+          "Total Cost": 120.5,
+          "Plan Rows": 50,
+          "Plan Width": 16,
+          "Actual Startup Time": 0.02,
+          "Actual Total Time": 2.1,
+          "Actual Rows": 500,
+          "Actual Loops": 1,
+          "Filter": "(o.customer_id = 1)",
+          "Rows Removed by Filter": 19500,
+          "Shared Hit Blocks": 3,
+          "Shared Read Blocks": 120
+        },
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Relation Name": "order_items",
+          "Alias": "oi",
+          "Startup Cost": 0.0,
+          "Total Cost": 4.1,
+          "Plan Rows": 4,
+          "Plan Width": 36,
+          "Actual Startup Time": 0.01,
+          "Actual Total Time": 0.03,
+          "Actual Rows": 10,
+          "Actual Loops": 500,
+          "Filter": "(oi.order_id = o.id)",
+          "Rows Removed by Filter": 30,
+          "Shared Hit Blocks": 20,
+          "Shared Read Blocks": 400
+        }
+      ]
+    },
+    "Planning Time": 0.15,
+    "Execution Time": 22.9
+  }
+]

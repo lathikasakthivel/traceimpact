@@ -1,0 +1,584 @@
+# Architecture
+
+PlanGuard is a Python library and CLI that turns PostgreSQL execution plans,
+benchmark measurements and baselines into evidence-backed performance findings.
+This document describes the module layout, data flow, core data structures and
+the reasoning behind the main design decisions.
+
+## Design goals
+
+1. **PostgreSQL-first, database-extensible.** Execution plans are normalised
+   into a database-agnostic intermediate representation (`PlanIR`); PostgreSQL
+   is the first adapter behind a small `DatabaseAdapter` interface.
+2. **Local-first.** SQLite metadata store, local reports, no network calls.
+   The optional REST API binds to `127.0.0.1` by default.
+3. **Evidence over intuition.** A regression needs a meaningful latency,
+   buffer, plan or estimate signal *and* statistical support before it is
+   reported as a regression rather than noise.
+4. **Safe by default.** Benchmarks never persist writes, and PlanGuard never
+   mutates a non-isolated target database unless explicitly told to.
+5. **Preserve the architecture for future intelligence.** Workload
+   intelligence, write-cost-aware index analysis, code-to-query attribution and
+   performance causality are first-class layers, not afterthoughts.
+
+## High-level flow
+
+```
+query files (.sql) ──► SQL parser ──► Query (sql, normalized_sql, fingerprint, params)
+                                          │
+                                          ▼
+migrations + seed ──► Isolation provider ──► benchmark executor ──► BenchmarkRun
+ (scratch / docker / none)                     (EXPLAIN + timings)     │
+                                                                       ├──► SQLite store (runs)
+                                                                       ├──► baselines (content-addressed)
+                                                                       ├──► diagnostics + index advisor
+                                                                       └──► compare vs. baseline
+                                                                                │
+                                                                                ▼
+                                                                       ComparisonReport
+                                                                       (scores, stats, causality)
+                                                                                │
+                                                                                ▼
+                                                                       reports (HTML/JSON/MD)
+                                                                       + gate exit code
+```
+
+## Package layout
+
+```
+src/planguard/
+├── config.py                 # pydantic settings, env expansion, default template
+├── errors.py                 # domain error hierarchy with stable exit codes
+├── git_utils.py              # branch / commit collection (optional git metadata)
+├── version.py
+├── models/                   # pydantic data models shared across layers
+│   ├── query.py              # Query, parameter combinations
+│   ├── plan.py               # PlanIR, PlanNode, PlanDiff, NodeChange
+│   ├── benchmark.py          # BenchmarkRun, QueryMetrics, LatencyStats, BufferStats
+│   ├── baseline.py           # Baseline, BaselineSummary
+│   ├── diagnostics.py        # DiagnosticFinding
+│   ├── index.py              # IndexRecommendation, ExistingIndex, IndexReport
+│   ├── regression.py         # RegressionFinding, ComparisonReport, Diagnosis
+│   ├── report.py             # AnalysisReport
+│   └── workload.py           # WorkloadEntry, WorkloadProfile, WorkloadReplayResult
+├── sql/
+│   ├── parser.py             # splitting, directives, placeholders, normalisation, fingerprints
+│   ├── patterns.py           # SQL anti-pattern analysis (sqlglot AST)
+│   ├── query_files.py        # loading .sql files and globs into Query objects
+│   └── dependencies.py       # column/table dependencies and schema-change parsing
+├── adapters/
+│   ├── base.py               # DatabaseAdapter interface + shared dataclasses
+│   ├── __init__.py           # adapter registry / factory
+│   └── postgres/
+│       ├── adapter.py        # EXPLAIN, measurement, introspection, HypoPG
+│       └── plan_parser.py    # PostgreSQL JSON plan → PlanIR
+├── analysis/
+│   ├── statistics.py         # latency stats, IQR outliers, Welch, Mann-Whitney, Cohen's d
+│   ├── plan_diff.py          # structural plan comparison
+│   ├── diagnostics.py        # plan-rule diagnostics + SQL pattern findings
+│   ├── causality.py          # layered regression diagnosis + operator attribution
+│   ├── regression.py         # scoring, classification, run comparison
+│   └── index_advisor.py      # index recommendations, redundancy, HypoPG verification
+├── benchmark/
+│   ├── executor.py           # warmup/iterations/concurrency, plan capture
+│   ├── orchestrator.py       # query expansion, isolation + migrations + seed + run
+│   ├── isolation.py          # scratch / docker / none providers
+│   ├── seeding.py            # migration + seed application
+│   ├── index_test.py         # before/after index measurement (read + write cost)
+│   ├── write_cost.py         # storage estimate, heuristic + empirical write overhead
+│   └── workload.py           # pg_stat_statements profiling + replay
+├── storage/
+│   ├── ids.py                # content-addressed baseline ids
+│   └── sqlite_store.py       # SQLite store: baselines, labels, runs, comparisons, reports
+├── code_attribution/
+│   ├── extractor.py          # Python AST SQL extraction (raw SQL, Django ORM)
+│   └── mapper.py             # qid / fingerprint mapping, diff parsing, change attribution
+├── reporting/
+│   ├── renderers.py          # terminal, Markdown, HTML, JSON renderers
+│   └── templates/            # report.html, report.md (Jinja2)
+├── cli/
+│   ├── main.py               # Click group, domain error → exit code mapping
+│   ├── helpers.py            # shared CLI helpers
+│   └── commands/             # core, baseline, index, workload, code, serve
+└── api/
+    └── app.py                # optional FastAPI application
+```
+
+## Core data structures
+
+### `Query`
+
+Produced by the SQL parser. Carries:
+
+- `sql` — executable SQL with the `planguard:qid` tag block kept in place;
+- `normalized_sql` — canonical form with comments stripped and all literals and
+  placeholders replaced by anonymous placeholders;
+- `fingerprint` — 16 hex chars of `sha256(normalized_sql)`. Literal SQL,
+  `:name`, `%(name)s`, `%s` and `$1` forms of the same statement share one
+  fingerprint;
+- `name`, `description`, `tags`, `params` (from directives);
+- `comment_qid` — the value of `/* planguard:qid=<id> */` if present;
+- `parameter_names` — named `:param` placeholders outside quotes/comments.
+
+`Query.id` is the `qid` tag if present, otherwise the declared name (or
+`query_N`). `param_combinations()` expands `-- params` / `-- param-set` /
+`-- param` into one dict per parameter set; `expand_queries()` in the
+orchestrator appends `#1`, `#2`, … to the id and name when a query has more
+than one combination.
+
+### `PlanIR`
+
+`adapters/postgres/plan_parser.py` converts `EXPLAIN (ANALYZE, BUFFERS,
+FORMAT JSON)` output into a `PlanIR`:
+
+- `root: PlanNode` — recursive tree. Every node has `path` (`""` for the root,
+  `"0"`, `"1"`, `"0.0"`, … for descendants), `node_type`, optional
+  `relation_name` / `alias` / `index_name` / `join_type`, planner estimates
+  (`startup_cost`, `total_cost`, `plan_rows`, `plan_width`), actual metrics
+  (`actual_startup_time`, `actual_total_time`, `actual_rows`, `actual_loops`),
+  buffer counters (shared/local/temp hit/read/dirtied/written), filter and
+  condition strings, sort/group keys, strategy details and `extra` for
+  adapter-specific fields.
+- Top-level `planning_time_ms`, `execution_time_ms`, `pg_version`, `source`.
+- `raw` preserves the original JSON when available.
+
+Derived helpers:
+
+| Helper | Meaning |
+|---|---|
+| `buffer_totals()` | Sums each buffer counter across the tree. |
+| `structure_signature()` | Canonical string of node types, relations, indexes and join types. |
+| `plan_fingerprint()` | 16-hex-char hash of the structure signature. |
+| `max_row_estimate_error()` | Worst q-error across nodes (`max(actual/est, est/actual)`). |
+| `PlanNode.self_time_ms` | Approximate per-node time (total minus children). |
+| `PlanNode.buffer_reads` | Shared + local + temp read blocks. |
+
+### Benchmark models
+
+- `LatencyStats`: count, min, max, mean, median, p50/p95/p99, stdev.
+- `BufferStats`: shared/local/temp hit/read/dirtied/written counters.
+- `QueryMetrics`: one measured query entry — ids, SQL, params, raw latency
+  samples, `stats`, plan (`PlanIR`), buffers, rows returned, throughput,
+  execution/planning time, error, metadata.
+- `BenchmarkRun`: run id, timestamp, kind (`benchmark`, `analyze`, `compare`,
+  `baseline`, `index`, …), environment, git commit/branch, config hash,
+  dataset size, concurrency, queries, duration, metadata (including database
+  context: relation stats + existing indexes).
+
+### Baselines
+
+`Baseline` embeds a successful `QueryMetrics` plus identity fields. Its `id` is
+content-addressed over `query_id`, `query_fingerprint`, `plan_fingerprint`,
+`git_commit`, `environment`, `schema_version` and `config_hash` (16 hex chars).
+Re-saving an identical baseline is idempotent; a different parameter-set
+variant (`query#1` vs `query#2`) gets a distinct baseline.
+
+Labels live in a separate `baseline_labels` table. Saving under a label with
+`replace_label=True` moves the label to the new baselines while old baselines
+remain addressable by id.
+
+### Regression models
+
+`RegressionFinding` holds before/after latency, buffer reads, plan diff,
+statistical values, score, severity, confidence, classification, reasons and a
+`Diagnosis`. `ComparisonReport` aggregates findings, counts and a verdict.
+
+## SQL processing
+
+### Splitting and directives
+
+`split_sql_statements()` is a state machine that respects single/double quotes,
+`--` and nested `/* */` comments, dollar-quoted strings and `;`. Leading
+comments of each statement are parsed for directives:
+
+| Directive | Effect |
+|---|---|
+| `-- name: <name>` | Query id/name (unless a `qid` tag overrides the id). |
+| `-- description: <text>` | Human description. |
+| `-- params: key=v1,v2,v3` | One parameter set per value; values are coerced to int/float/bool/null. |
+| `-- params-json: [...]` | Explicit JSON list of parameter dicts. |
+| `-- param-set: a=1,b=x` | Repeatable; each line is one parameter set. |
+| `-- param: a=1,b=x` | Repeatable; all lines together form a single parameter set. |
+| `-- tag: key=value` or `-- tag: name` | Free-form tags (`name` → `"true"`). |
+
+Placeholders `:name` are converted to psycopg2 `%(name)s` only in code regions
+(never inside literals, comments, dollar-quoted bodies or `::` casts).
+
+### Normalisation and fingerprinting
+
+`normalize_sql()` parses with `sqlglot` (PostgreSQL dialect) and replaces
+every literal, named placeholder and positional parameter with an anonymous
+placeholder, then serialises with `normalize=True` and without comments. A
+regex fallback handles SQL that sqlglot cannot parse. The fingerprint is the
+first 16 hex characters of the SHA-256 of that canonical string.
+
+### SQL anti-pattern analysis
+
+`sql/patterns.py` inspects the sqlglot AST and emits `SqlPattern` findings:
+
+| Code | Severity | Trigger |
+|---|---|---|
+| `select_star` | info | `SELECT *` |
+| `leading_wildcard_like` | warning | `LIKE`/`ILIKE` pattern starting with `%` or `_` |
+| `function_on_column` | warning | function wrapping a column in `WHERE` (ignores `now()`, `random()`, …) |
+| `not_in` | info | `NOT IN (...)` |
+| `or_in_where` | info | `OR` predicates in `WHERE` |
+| `missing_limit` | info | `ORDER BY` without `LIMIT` |
+| `large_offset` | warning | `OFFSET >= 1000` |
+| `order_by_random` | warning | `ORDER BY random()` |
+| `large_in_list` | warning | `IN` list with more than 100 values |
+| `join_without_condition` | warning | `JOIN` without `ON`/`USING` (not `CROSS JOIN`) |
+| `subquery_in_where` | info | subquery inside `WHERE` |
+| `repeated_subquery` | warning | identical subquery appears more than once |
+| `select_distinct` | info | `SELECT DISTINCT` |
+
+### Dependencies and schema changes
+
+`sql/dependencies.py` resolves tables/columns referenced by a query and parses
+migration-like SQL (`CREATE INDEX`, `DROP INDEX`, `DROP TABLE`, `ALTER TABLE
+… DROP COLUMN`, `ALTER COLUMN … TYPE`) into structured schema changes. These
+feed diagnostics, index coverage checks and (future) migration-risk analysis.
+
+## Database adapters
+
+`adapters/base.py` defines the abstract `DatabaseAdapter` (`connect`, `close`,
+`server_version`, `explain`, `measure`, `execute`, `execute_script`,
+`list_indexes`, `relation_stats`, `has_extension`, plus a default
+`timed_execute`) and shared dataclasses (`ExecutionMeasurement`,
+`RelationStats`). The PostgreSQL adapter implements that interface and adds a
+few PostgreSQL-specific capabilities (`list_tables`, `measure_write_cost`,
+`explain_with_hypothetical`, `server_version_num`, `has_hypopg`,
+`has_pg_stat_statements`):
+
+| Method | Behaviour |
+|---|---|
+| `connect` / `close` | Manage a psycopg2 connection with connect timeout. |
+| `server_version` / `server_version_num` | Server version info (e.g. `16.11`, `160011`). |
+| `explain(sql, params, analyze, buffers, verbose, rollback)` | Runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` in a transaction that is always rolled back, parses into `PlanIR`. |
+| `measure(sql, params)` | Executes and times the statement, fetches rows, then rolls back. Never commits. |
+| `execute(sql, params)` | Executes and **commits** (used for DDL/setup). |
+| `execute_script(sql_text)` | Splits and executes a script, commits. |
+| `measure_write_cost(sql, index_ddl, …)` | Measures a write statement before/after creating an index inside a rolled-back transaction. |
+| `list_tables` / `list_indexes` / `relation_stats` | Catalog introspection (`pg_class`, `pg_index`, `pg_attribute`, relation size). |
+| `has_extension(name)` | `pg_extension` lookup. |
+| `explain_with_hypothetical(sql, index_ddl, params)` | HypoPG `hypopg_create_index` + `EXPLAIN` inside a rolled-back transaction. |
+
+`adapters/__init__.py` exposes `create_adapter(dsn, adapter="postgres", …)`;
+adding a database means implementing the interface and registering it there.
+`plan_parser.py` is the only PostgreSQL-specific plan code.
+
+## Benchmarking
+
+### Executor (`benchmark/executor.py`)
+
+For each expanded query entry:
+
+1. **Plan capture** — `EXPLAIN (ANALYZE, BUFFERS)` in a rolled-back transaction
+   (records plan, buffers, execution/planning time, rows returned). Syntax or
+   missing-relation errors surface immediately as query errors.
+2. **Warmup** — `warmup` executions via `measure()`.
+3. **Measured iterations** — `iterations` executions via `measure()`, either
+   sequentially on one connection or across `concurrency` worker threads, each
+   with its own adapter from `adapter_factory`.
+4. **Statistics** — raw latencies are kept; IQR outlier trimming is applied
+   for the summary when at least 8 samples exist (`trim_outliers`). Throughput
+   is computed from the raw samples.
+
+### Orchestrator (`benchmark/orchestrator.py`)
+
+`run_benchmark()` resolves the DSN (override → config → `PLANGUARD_DATABASE_URL`
+→ `DATABASE_URL`), expands parameter sets and iterates over dataset sizes. For
+each size it:
+
+- **isolated run** (`scratch`/`docker`): applies `migrations_dir` (with
+  include/exclude filters), runs `seed_script` or `seed_sql` with
+  `PLANGUARD_DATABASE_URL` (and `PLANGUARD_DATASET_SIZE`), benchmarks, and for
+  subsequent dataset sizes resets the schema (`DROP SCHEMA public CASCADE;
+  CREATE SCHEMA public;`) before re-applying migrations.
+- **non-isolated run** (`isolation.mode: none`, or `--no-isolation`): runs
+  against the target database as-is. Migrations and seeding are **skipped**
+  unless `benchmarks.setup_target: true` (or an explicit API argument).
+
+`run_benchmark_on_adapter()` collects database context (relation stats and
+indexes for every table) once per run and benchmarks every entry, never
+aborting the whole run because of one failing query.
+
+### Isolation providers (`benchmark/isolation.py`)
+
+| Mode | Behaviour | Requirements |
+|---|---|---|
+| `scratch` | Creates `planguard_<random>` on the same server via the maintenance database (`isolation.database`, default `postgres`), drops it afterwards (terminates sessions first). | `CREATEDB` privilege. |
+| `docker` | `docker run -d --rm` an ephemeral container (`isolation.docker_image`, default `postgres:16`) with a random mapped port, waits for readiness, removes it afterwards. | Docker daemon and image. |
+| `none` | Uses the configured database directly. | — |
+
+`isolation.keep: true` leaves the scratch database/container in place for
+debugging. `--no-isolation` forces `none` for a single command.
+
+### Index testing (`benchmark/index_test.py`)
+
+`test_index()` selects a candidate (recommendation, custom DDL, or stored-run
+plan) and:
+
+1. runs the affected queries before the index (or uses stored baseline plans
+   when `prepare=False`);
+2. creates the index in the isolated database (in `none` mode an external
+   target is only touched with `--allow-external`, and the index is dropped
+   afterwards);
+3. re-runs the queries, and optionally measures write overhead with
+   `--write-sql` via `measure_write_cost()`;
+4. records storage estimate (from live relation stats), heuristic write
+   overhead (when no `--write-sql` is given) and trade-off notes.
+
+`measure_write_cost()` executes raw SQL and does not translate `:name`
+placeholders, so `--write-sql` must be literal/self-contained SQL.
+
+## Analysis
+
+### Plan diff (`analysis/plan_diff.py`)
+
+`diff_plans()` compares two `PlanIR` trees and reports:
+
+- scan-strategy changes for relations whose scan node changed (e.g. Index Scan
+  → Seq Scan, index name changes),
+- join-strategy changes,
+- added/removed nodes and node-type changes,
+- per-operator buffer/row changes,
+- execution/planning time and shared-read deltas,
+- row-estimate error before/after.
+
+`is_worsening_scan_change()` / `is_improving_scan_change()` rank scan
+strategies (Seq Scan worst, Index Only Scan best).
+
+### Diagnostics (`analysis/diagnostics.py`)
+
+`analyze_plan(plan, thresholds)` walks the plan and emits findings:
+
+| Code | Trigger |
+|---|---|
+| `repeated_seq_scan_in_loop` | Seq Scan executed many times inside a nested loop. |
+| `seq_scan_large_table` / `seq_scan_full_table` / `seq_scan_small_table` | Seq Scan classified by rows/relation size. |
+| `row_estimate_mismatch` | q-error above `row_estimate_error` (default 10). |
+| `nested_loop_many_iterations` | Nested loop with loops above `nested_loop_loops` (default 1000). |
+| `sort_spills_to_disk` | Sort with temp blocks above `sort_spill_blocks`. |
+| `hash_spills_to_disk` | Hash/Hash Join/HashAggregate spilling to temp. |
+| `index_scan_many_filtered_rows` | Index scan discarding many rows via filter. |
+| `high_buffer_reads` | Node with buffer reads above `buffer_reads_warning` (default 1000). |
+
+`analyze_sql()` adds `SqlPattern` findings converted to `DiagnosticFinding`
+objects with the same `pattern.code`.
+
+### Regression scoring (`analysis/regression.py`)
+
+`compare_query(baseline, current, thresholds, regression_config)` computes:
+
+1. **Latency delta** on p95. `latency_component = clamp(delta% / (latency_pct *
+   2))`.
+2. **Buffer-read delta** (shared reads, or derived from the current plan).
+   `buffer_component = clamp(delta% / (buffer_read_pct * 2))`, requiring at
+   least 10 additional reads.
+3. **Plan component**: worsening scan change = 1.0; join-strategy change = 0.6;
+   structural change = 0.4; other scan changes without improvement = 0.2.
+4. **Estimate component**: `clamp(log10(after_error) / 3)` when the after
+   error exceeds `row_estimate_error` and is more than 2× the before error.
+
+```
+raw_score = 0.45·latency + 0.25·buffers + 0.20·plan + 0.10·estimates   (configurable)
+score     = clamp(raw_score × score_scale) × 100
+```
+
+- **Severity** starts from the latency delta (`>= latency_pct` → warning,
+  `>= 2× latency_pct` → critical), is raised by scan changes
+  (`thresholds.scan_change`), join changes (`thresholds.join_change`), strong
+  buffer signals and the score (`warning_score` 35, `critical_score` 70).
+- **Statistics** (when both sides have at least `min_iterations_for_stats`,
+  default 5): Welch's t-test and Mann-Whitney U (the smaller p-value is used),
+  Cohen's d effect size. A finding is statistically significant when
+  `p < p_value` and `|d| >= min_effect`. Below the sample threshold the score
+  still works, but confidence is capped at `medium`/`low`.
+- **Confidence**: `high` when statistically significant with enough samples,
+  `medium` with partial evidence, otherwise `low`.
+- **Classification**:
+  - `regression` — warning/critical severity *and* a worsening signal
+    (latency delta ≥ threshold, worsening scan change, strong buffer or
+    estimate signal);
+  - `improvement` — improving signal without a worsening signal;
+  - `noise` — |latency delta| ≥ 5%, not statistically significant and no plan
+    change;
+  - `unchanged` — everything else. Informational threshold severities
+    (e.g. `scan_change: info`) are preserved here.
+- **Reasons** list every contributing signal in human-readable form.
+- **Diagnosis** is produced by `causality.diagnose_regression()`.
+
+`compare_run(baselines, run)` matches each current query to a baseline by
+`query_id` first and then by fingerprint (`match_by_fingerprint=True`), marks
+unmatched current queries as `new`, and marks baselines absent from the run as
+`missing` (a baseline whose fingerprint still matches a current query is not
+reported as missing). Verdicts: `fail` if any critical finding, `warn` if any
+warning, otherwise `pass`. Counts include per-classification and per-severity
+totals.
+
+### Causality (`analysis/causality.py`)
+
+`diagnose_regression()` layers attribution from most to least specific:
+
+1. **Code-level** — changed file/commit hints (`code_match`, `changed_files`).
+2. **Plan-level** — scan/join strategy changes, row-estimate shifts, buffer
+   deltas.
+3. **Operator-level** — `attribute_operators()` matches nodes between plans by
+   `(node_type, relation)` and ranks them by buffer-read delta (with time
+   delta as a tie-breaker).
+4. **Statistical** — significance/effect size passed in from the scorer.
+
+The result is a `Diagnosis` with `root_cause`, `summary`, `confidence`,
+`evidence`, `factors` and `operator_attribution`.
+
+### Index advisor (`analysis/index_advisor.py`)
+
+`recommend_indexes(queries, plans, existing_indexes, adapter, use_hypopg,
+params_by_query)` analyses query ASTs and plans:
+
+- **Composite B-tree** — equality predicates first, then a range predicate,
+  then `ORDER BY` columns (capped at 3 columns), e.g.
+  `(customer_id, created_at)` or `(status, created_at)`.
+- **Single-column B-tree** — range filters, join keys, standalone
+  `ORDER BY`/`GROUP BY` columns.
+- **Trigram GIN** — leading-wildcard `LIKE`/`ILIKE` (`gin_trgm_ops`, requires
+  `pg_trgm`).
+- **Coverage rules** — candidates already covered by an existing index
+  (same or prefix columns, matching method) are dropped; existing indexes that
+  are redundant (duplicate or a prefix of another index) are flagged.
+- **Prefix dedupe** — a single-column candidate that is a prefix of a
+  recommended composite is dropped.
+- **HypoPG verification** — when available and enabled, candidates are
+  verified with hypothetical indexes and receive `hypothetical_tested`,
+  `read_cost_before/after` and `estimated_read_improvement_pct`.
+- **Write cost** — `apply_heuristic_write_cost()` estimates storage
+  (`estimate_storage_mb`) and a qualitative write-overhead percentage;
+  `summarise_write_cost()` turns an empirical before/after measurement into a
+  percentage plus notes.
+
+Recommendations carry table, columns, method, SQL DDL, benefit
+(`high`/`medium`/`low`), confidence, reason, related queries, and optional
+storage/write fields.
+
+## Storage (`storage/sqlite_store.py`)
+
+SQLite at `metadata.path` (default `.planguard/planguard.db`), WAL-friendly
+with a 30 s busy timeout. Tables:
+
+| Table | Contents |
+|---|---|
+| `baselines` | Content-addressed baseline rows with summary columns + full JSON `data`. |
+| `baseline_labels` | `(label, baseline_id)` bindings with timestamps. |
+| `runs` | Benchmark runs (summary columns + full JSON `data`). |
+| `comparisons` | Comparison reports (verdict, label, environment + JSON `data`). |
+| `reports` | Report metadata (kind, format, path, JSON metadata). |
+
+`resolve_baselines(ref)` resolves `None`/`"latest"` (latest per query id), a
+label (latest per query id among bindings), or a single baseline id. Label
+resolution orders by creation time ascending so later baselines win.
+
+`export_baselines(label=...)` returns full baseline dictionaries suitable for
+`baseline import` (array or `{"baselines": [...]}`).
+
+## Reporting
+
+`reporting/renderers.py` renders `AnalysisReport` to:
+
+- **terminal** — rich panels/tables (progress, counts, findings, diagnostics,
+  index recommendations);
+- **Markdown** (`templates/report.md`) — summary counts, comparison table,
+  per-finding details with diagnosis, diagnostics, index recommendations,
+  plan diff highlights;
+- **HTML** (`templates/report.html`) — self-contained styled report with the
+  same sections;
+- **JSON** — the full serialised report.
+
+Report kinds: `analysis` (also written as `analyze`), `benchmark`,
+`comparison` (also written as `compare`), `gate`, `index` and `report`.
+Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
+`baseline`, `index`).
+
+## Code-to-query attribution
+
+- `extractor.py` walks Python ASTs and extracts SQL from:
+  - raw DB-API calls — `cursor.execute("SELECT …")`, `conn.execute(…)`;
+  - SQLAlchemy — `text("SELECT …")` and `session.execute(text(…))`;
+  - Django — `Model.objects.raw("SELECT …")`;
+  - generic repository helpers that receive a SQL string literal
+    (e.g. `self._fetch("SELECT …")`, `repo.query("SELECT …")`);
+  - ORM builder calls (`session.query(Model)`, `select(Model)`) recorded as
+    `orm_builder` entries with model/table metadata (no SQL text).
+
+  Each `ExtractedQuery` records file, line, function, class, kind, ORM, qid
+  (from a `/* planguard:qid=… */` tag in the SQL or a nearby
+  `# planguard:qid=…` comment) and fingerprint. A prose guard
+  (`_looks_like_sql`) avoids treating documentation strings that merely start
+  with a SQL verb as SQL.
+- `mapper.py` maps each benchmark `Query` to extracted locations:
+  1. **qid match** — the query carries `/* planguard:qid=<id> */` or the
+     source contains a tag with the query's id;
+  2. **fingerprint match** — normalized SQL fingerprints are equal.
+  `tag_sql()` and `strip_qid()` insert/remove qid comments;
+  `parse_unified_diff()` and `attribute_changes()` map unified diffs to
+  changed queries (library-level today).
+
+## Workload intelligence
+
+- `workload profile` reads `pg_stat_statements` (PostgreSQL 13+ column names
+  or older fallbacks), filters by database and `min_calls`, orders by total
+  execution time, and computes time/buffer shares over the captured top
+  entries. Output: `WorkloadProfile` JSON or table.
+- `replayable_entries()` filters out statements with `$1`/`$2` bind
+  parameters, session/transaction control (`SET`, `SHOW`, `BEGIN`, `COMMIT`,
+  `PREPARE`, …) and DDL (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, …), so replay
+  only exercises query traffic.
+- `workload replay` runs the profile with N worker threads (each with its own
+  connection), fixed iterations or a duration, in isolation by default
+  (migrations + seed applied to the scratch database first). Every statement is
+  executed through `measure()` and rolled back.
+
+## Optional REST API
+
+`api/app.py` (`planguard serve`, requires the `api` extra) exposes:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness, project, version. |
+| GET | `/api/v1/baselines` | List baselines (`label`, `fingerprint`, `environment`, `limit`). |
+| GET | `/api/v1/baselines/{id}` | Baseline detail. |
+| DELETE | `/api/v1/baselines/{id}` | Delete a baseline. |
+| GET | `/api/v1/runs` | List stored runs. |
+| GET | `/api/v1/runs/{id}` | Run detail. |
+| GET | `/api/v1/comparisons` | List stored comparisons. |
+| GET | `/api/v1/comparisons/{id}` | Comparison detail. |
+| GET | `/api/v1/reports` | List stored report metadata. |
+| POST | `/api/v1/analyze` | Analyse inline or configured queries. |
+| POST | `/api/v1/compare` | Benchmark and compare against a baseline. |
+| POST | `/api/v1/explain` | Parse/explain a SQL statement. |
+| GET | `/api/v1/report/latest` | Latest report (JSON or HTML via `?format=html`). |
+
+The API has no authentication and binds to `127.0.0.1:8765` by default.
+
+## Errors and exit codes
+
+`errors.py` defines `PlanGuardError` with `message`, optional `hint` and a
+class-level `exit_code`. The CLI group catches domain errors, prints
+`Error: …` / `Hint: …`, and exits with the code. `RegressionDetected` carries
+the failing findings and uses exit code `10`.
+
+## Extension points
+
+- **New database adapter** — implement `DatabaseAdapter`, add a plan parser to
+  `PlanIR`, register in `adapters/__init__.py`. All analysis operates on
+  `PlanIR` and the shared models.
+- **New diagnostic rule** — add a check in `analysis/diagnostics.py` returning
+  `DiagnosticFinding`.
+- **New index heuristic** — extend `analysis/index_advisor.py`; coverage and
+  prefix dedupe apply automatically.
+- **New report format** — add a renderer/template in `reporting/`.
+- **New source language for code attribution** — extend
+  `code_attribution/extractor.py`; the mapper and qid/fingerprint matching are
+  language-agnostic.
+- **Team metadata store** — `SQLiteStore` is the only storage implementation;
+  a PostgreSQL-backed store can mirror its interface for shared baselines.

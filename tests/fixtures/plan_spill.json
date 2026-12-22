@@ -1,0 +1,46 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Sort",
+      "Parallel Aware": false,
+      "Startup Cost": 1200.0,
+      "Total Cost": 1300.0,
+      "Plan Rows": 100000,
+      "Plan Width": 24,
+      "Actual Startup Time": 45.0,
+      "Actual Total Time": 47.5,
+      "Actual Rows": 100000,
+      "Actual Loops": 1,
+      "Output": ["oi.order_id", "oi.quantity"],
+      "Sort Key": ["oi.quantity DESC"],
+      "Sort Method": "external merge",
+      "Sort Space Used": 20480,
+      "Sort Space Type": "Disk",
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Temp Read Blocks": 1280,
+      "Temp Written Blocks": 1280,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Relation Name": "order_items",
+          "Alias": "oi",
+          "Startup Cost": 0.0,
+          "Total Cost": 1000.0,
+          "Plan Rows": 100000,
+          "Plan Width": 24,
+          "Actual Startup Time": 0.1,
+          "Actual Total Time": 18.0,
+          "Actual Rows": 100000,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 0,
+          "Shared Read Blocks": 500
+        }
+      ]
+    },
+    "Planning Time": 0.3,
+    "Execution Time": 48.1
+  }
+]

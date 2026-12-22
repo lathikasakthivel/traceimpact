@@ -1,0 +1,68 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Limit",
+      "Parallel Aware": false,
+      "Startup Cost": 320.6,
+      "Total Cost": 320.72,
+      "Plan Rows": 20,
+      "Plan Width": 44,
+      "Actual Startup Time": 26.3,
+      "Actual Total Time": 26.4,
+      "Actual Rows": 20,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 16,
+      "Shared Read Blocks": 302,
+      "Plans": [
+        {
+          "Node Type": "Sort",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Startup Cost": 320.6,
+          "Total Cost": 320.72,
+          "Plan Rows": 50,
+          "Plan Width": 44,
+          "Actual Startup Time": 26.3,
+          "Actual Total Time": 26.39,
+          "Actual Rows": 2000,
+          "Actual Loops": 1,
+          "Output": ["o.id", "o.status", "o.total", "o.created_at"],
+          "Sort Key": ["o.created_at DESC"],
+          "Sort Method": "external merge",
+          "Sort Space Used": 4096,
+          "Sort Space Type": "Disk",
+          "Shared Hit Blocks": 1,
+          "Shared Read Blocks": 0,
+          "Temp Read Blocks": 512,
+          "Temp Written Blocks": 512,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Relation Name": "orders",
+              "Alias": "o",
+              "Startup Cost": 0.0,
+              "Total Cost": 320.5,
+              "Plan Rows": 50,
+              "Plan Width": 44,
+              "Actual Startup Time": 0.04,
+              "Actual Total Time": 5.5,
+              "Actual Rows": 2000,
+              "Actual Loops": 1,
+              "Output": ["o.id", "o.status", "o.total", "o.created_at"],
+              "Filter": "(o.customer_id = 250)",
+              "Rows Removed by Filter": 19950,
+              "Shared Hit Blocks": 15,
+              "Shared Read Blocks": 302,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0
+            }
+          ]
+        }
+      ]
+    },
+    "Planning Time": 0.2,
+    "Execution Time": 26.6
+  }
+]

@@ -1,0 +1,423 @@
+"""PostgreSQL adapter implementation (psycopg2)."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Optional
+
+import psycopg2
+from psycopg2 import errors as pg_errors
+
+from planguard.adapters.base import DatabaseAdapter, ExecutionMeasurement, RelationStats
+from planguard.adapters.postgres.plan_parser import parse_explain_json
+from planguard.errors import AdapterError, ConnectionError
+from planguard.models.index import ExistingIndex
+from planguard.models.plan import PlanIR
+from planguard.sql.parser import split_sql_statements, to_psycopg_sql
+
+
+class PostgresAdapter(DatabaseAdapter):
+    """PostgreSQL database adapter.
+
+    Safety: EXPLAIN ANALYZE on DML statements is executed inside a transaction
+    that is always rolled back, so benchmarking never leaves data changes behind
+    on a target database.
+    """
+
+    name = "postgres"
+    dialect = "postgres"
+
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        connect_timeout: int = 5,
+        statement_timeout_ms: int = 120_000,
+        application_name: str = "planguard",
+    ) -> None:
+        if not dsn:
+            raise ConnectionError("No PostgreSQL connection string provided.")
+        self.dsn = dsn
+        self.connect_timeout = connect_timeout
+        self.statement_timeout_ms = statement_timeout_ms
+        self.application_name = application_name
+        self._conn: Optional[psycopg2.extensions.connection] = None
+        self._server_version: Optional[str] = None
+        self._server_version_num: Optional[int] = None
+
+    # -- lifecycle ---------------------------------------------------------
+    def connect(self) -> None:
+        if self._conn is not None and not self._conn.closed:
+            return
+        try:
+            self._conn = psycopg2.connect(
+                self.dsn,
+                connect_timeout=self.connect_timeout,
+                application_name=self.application_name,
+            )
+            self._conn.autocommit = False
+            with self._conn.cursor() as cur:
+                cur.execute("SET statement_timeout = %s", (int(self.statement_timeout_ms),))
+                cur.execute("SELECT current_setting('server_version'), current_setting('server_version_num')")
+                version, version_num = cur.fetchone()
+                self._server_version = version
+                self._server_version_num = int(version_num)
+            self._conn.commit()
+        except psycopg2.OperationalError as exc:
+            raise ConnectionError(
+                f"Could not connect to PostgreSQL: {exc}",
+                hint="Check the database URL, that the server is running and accepts connections.",
+            ) from exc
+        except Exception as exc:
+            raise ConnectionError(f"Could not initialise PostgreSQL connection: {exc}") from exc
+
+    def close(self) -> None:
+        if self._conn is not None and not self._conn.closed:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+            self._conn.close()
+        self._conn = None
+
+    def __enter__(self) -> "PostgresAdapter":
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc_type is not None and self._conn is not None:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+        self.close()
+
+    def _require_conn(self):
+        if self._conn is None or self._conn.closed:
+            self.connect()
+        return self._conn
+
+    # -- server info -------------------------------------------------------
+    def server_version(self) -> str:
+        self._require_conn()
+        return self._server_version or "unknown"
+
+    @property
+    def server_version_num(self) -> int:
+        self._require_conn()
+        return self._server_version_num or 0
+
+    # -- execution ---------------------------------------------------------
+    def _explain_sql(self, sql: str, *, analyze: bool, buffers: bool, verbose: bool) -> str:
+        options = ["FORMAT JSON"]
+        if analyze:
+            options.append("ANALYZE")
+        if buffers:
+            options.append("BUFFERS")
+        if verbose:
+            options.append("VERBOSE")
+        return f"EXPLAIN ({', '.join(options)}) {sql}"
+
+    def explain(
+        self,
+        sql: str,
+        params: Optional[dict[str, Any]] = None,
+        *,
+        analyze: bool = True,
+        buffers: bool = True,
+        verbose: bool = False,
+        rollback: bool = True,
+    ) -> PlanIR:
+        conn = self._require_conn()
+        explain_sql = self._explain_sql(sql, analyze=analyze, buffers=buffers, verbose=verbose)
+        try:
+            with conn.cursor() as cur:
+                if params:
+                    cur.execute(explain_sql, params)
+                else:
+                    cur.execute(explain_sql)
+                row = cur.fetchone()
+            if rollback:
+                conn.rollback()
+            if row is None:
+                raise AdapterError("EXPLAIN returned no rows")
+            plan = parse_explain_json(
+                row[0],
+                pg_version=self._server_version,
+                source=sql,
+            )
+            return plan
+        except (pg_errors.QueryCanceled,) as exc:
+            conn.rollback()
+            raise AdapterError(
+                "Query timed out while capturing the execution plan.",
+                hint="Increase database.statement_timeout_ms or benchmark.timeout_ms.",
+            ) from exc
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise AdapterError(f"EXPLAIN failed: {_format_pg_error(exc)}") from exc
+
+    def measure(self, sql: str, params: Optional[dict[str, Any]] = None) -> ExecutionMeasurement:
+        conn = self._require_conn()
+        try:
+            with conn.cursor() as cur:
+                start = time.perf_counter()
+                if params:
+                    cur.execute(sql, params)
+                else:
+                    cur.execute(sql)
+                rows = cur.fetchall() if cur.description is not None else []
+                elapsed = (time.perf_counter() - start) * 1000.0
+                rowcount = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else len(rows)
+            conn.rollback()
+            return ExecutionMeasurement(latency_ms=elapsed, rows_returned=len(rows), rowcount=rowcount)
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise AdapterError(f"Query execution failed: {_format_pg_error(exc)}") from exc
+
+    def execute(self, sql: str, params: Optional[dict[str, Any]] = None) -> list[tuple]:
+        conn = self._require_conn()
+        try:
+            with conn.cursor() as cur:
+                if params:
+                    cur.execute(sql, params)
+                else:
+                    cur.execute(sql)
+                rows = cur.fetchall() if cur.description is not None else []
+            conn.commit()
+            return rows
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise AdapterError(f"SQL execution failed: {_format_pg_error(exc)}") from exc
+
+    def execute_script(self, sql_text: str) -> None:
+        conn = self._require_conn()
+        statements = split_sql_statements(sql_text)
+        try:
+            with conn.cursor() as cur:
+                for stmt in statements:
+                    cur.execute(stmt.sql)
+            conn.commit()
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise AdapterError(f"SQL script failed: {_format_pg_error(exc)}") from exc
+
+    def execute_raw(self, sql: str, params: Optional[dict[str, Any]] = None) -> None:
+        """Execute without committing (for multi-step transactional flows)."""
+        conn = self._require_conn()
+        with conn.cursor() as cur:
+            if params:
+                cur.execute(sql, params)
+            else:
+                cur.execute(sql)
+
+    # -- introspection -----------------------------------------------------
+    def list_indexes(self, table: Optional[str] = None) -> list[ExistingIndex]:
+        query = """
+            SELECT
+                ci.relname AS index_name,
+                ct.relname AS table_name,
+                am.amname AS method,
+                i.indisunique,
+                i.indisprimary,
+                pg_get_indexdef(i.indexrelid) AS definition,
+                pg_get_expr(i.indpred, i.indrelid) AS predicate,
+                ARRAY(
+                    SELECT a.attname
+                    FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                    WHERE k.attnum > 0
+                    ORDER BY k.ord
+                ) AS columns
+            FROM pg_index i
+            JOIN pg_class ci ON ci.oid = i.indexrelid
+            JOIN pg_class ct ON ct.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ci.relam
+            JOIN pg_namespace n ON n.oid = ct.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND ct.relkind IN ('r', 'p', 'm')
+        """
+        params: Optional[dict[str, Any]] = None
+        if table:
+            query += " AND ct.relname = %(table)s"
+            params = {"table": table}
+        query += " ORDER BY ct.relname, ci.relname"
+        rows = self.execute(query, params)
+        indexes: list[ExistingIndex] = []
+        for row in rows:
+            index_name, table_name, method, is_unique, is_primary, definition, predicate, columns = row
+            indexes.append(
+                ExistingIndex(
+                    name=index_name,
+                    table=table_name,
+                    columns=list(columns or []),
+                    definition=definition or "",
+                    method=method or "btree",
+                    is_unique=bool(is_unique),
+                    is_primary=bool(is_primary),
+                    predicate=predicate,
+                )
+            )
+        return indexes
+
+    def relation_stats(self, table: str) -> RelationStats:
+        query = """
+            SELECT
+                c.relname,
+                c.reltuples::float8,
+                c.relpages::int,
+                pg_total_relation_size(c.oid)::bigint,
+                ARRAY(
+                    SELECT a.attname
+                    FROM pg_attribute a
+                    WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                    ORDER BY a.attnum
+                )
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relname = %(table)s
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            LIMIT 1
+        """
+        rows = self.execute(query, {"table": table})
+        if not rows:
+            return RelationStats(table=table)
+        name, reltuples, relpages, total_size, columns = rows[0]
+        return RelationStats(
+            table=name,
+            estimated_rows=float(reltuples or 0),
+            relation_pages=int(relpages or 0),
+            total_size_bytes=int(total_size or 0),
+            columns=list(columns or []),
+        )
+
+    def table_exists(self, table: str) -> bool:
+        rows = self.execute(
+            """
+            SELECT 1 FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relname = %(table)s AND c.relkind IN ('r','p','m')
+              AND n.nspname NOT IN ('pg_catalog','information_schema')
+            LIMIT 1
+            """,
+            {"table": table},
+        )
+        return bool(rows)
+
+    def has_extension(self, name: str) -> bool:
+        try:
+            rows = self.execute("SELECT 1 FROM pg_extension WHERE extname = %(name)s", {"name": name})
+            return bool(rows)
+        except AdapterError:
+            return False
+
+    def has_pg_stat_statements(self) -> bool:
+        return self.has_extension("pg_stat_statements")
+
+    def has_hypopg(self) -> bool:
+        return self.has_extension("hypopg")
+
+    def relation_size(self, table: str) -> int:
+        rows = self.execute(
+            "SELECT pg_total_relation_size(%(table)s::regclass)",
+            {"table": table},
+        )
+        return int(rows[0][0]) if rows else 0
+
+    def list_tables(self) -> list[str]:
+        rows = self.execute(
+            """
+            SELECT c.relname FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r','p') AND n.nspname = 'public'
+            ORDER BY c.relname
+            """
+        )
+        return [r[0] for r in rows]
+
+    def measure_write_cost(
+        self,
+        write_sql: str,
+        index_sql: str,
+        *,
+        iterations: int = 5,
+        params: Optional[dict[str, Any]] = None,
+    ) -> tuple[float, float]:
+        """Measure average write latency before and after creating ``index_sql``.
+
+        Everything runs inside one transaction that is always rolled back, so
+        neither the index nor any data modifications persist.
+        """
+        conn = self._require_conn()
+        iterations = max(1, int(iterations))
+        try:
+            conn.rollback()
+            with conn.cursor() as cur:
+                cur.execute("BEGIN")
+                start = time.perf_counter()
+                for _ in range(iterations):
+                    if params:
+                        cur.execute(write_sql, params)
+                    else:
+                        cur.execute(write_sql)
+                before_ms = (time.perf_counter() - start) * 1000.0 / iterations
+                cur.execute(index_sql)
+                start = time.perf_counter()
+                for _ in range(iterations):
+                    if params:
+                        cur.execute(write_sql, params)
+                    else:
+                        cur.execute(write_sql)
+                after_ms = (time.perf_counter() - start) * 1000.0 / iterations
+            conn.rollback()
+            return before_ms, after_ms
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise AdapterError(f"Write-cost measurement failed: {_format_pg_error(exc)}") from exc
+
+    def explain_with_hypothetical(self, sql: str, index_ddl: str, params: Optional[dict[str, Any]] = None) -> PlanIR:
+        """Create a hypothetical index (HypoPG), EXPLAIN, and clean up.
+
+        Raises :class:`AdapterError` if HypoPG is not installed.
+        """
+        conn = self._require_conn()
+        if not self.has_hypopg():
+            raise AdapterError(
+                "HypoPG extension is not installed on this database.",
+                hint="Install it with: CREATE EXTENSION hypopg;",
+            )
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT hypopg_reset()")
+                cur.execute(index_ddl.replace("CREATE INDEX", "CREATE HYPOTHETICAL INDEX", 1)
+                            .replace("CREATE UNIQUE INDEX", "CREATE HYPOTHETICAL INDEX", 1))
+                cur.execute(
+                    self._explain_sql(to_psycopg_sql(sql), analyze=False, buffers=True, verbose=False),
+                    params or None,
+                )
+                row = cur.fetchone()
+            conn.rollback()
+            return parse_explain_json(row[0], pg_version=self._server_version, source=sql)
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise AdapterError(f"HypoPG EXPLAIN failed: {_format_pg_error(exc)}") from exc
+        finally:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT hypopg_reset()")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+
+
+def _format_pg_error(exc: psycopg2.Error) -> str:
+    diag = getattr(exc, "diag", None)
+    if diag is not None and getattr(diag, "message_primary", None):
+        detail = getattr(diag, "message_detail", None)
+        return f"{diag.message_primary} ({detail})" if detail else diag.message_primary
+    return str(exc).strip()
+
+
+def convert_sql_params(sql: str) -> str:
+    """Convert ``:name`` placeholders to psycopg2 ``%(name)s`` format."""
+    return to_psycopg_sql(sql)

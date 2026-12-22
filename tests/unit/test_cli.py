@@ -1,0 +1,236 @@
+"""Tests for the CLI command surface that does not require a database."""
+
+from __future__ import annotations
+
+import json
+
+from click.testing import CliRunner
+
+from planguard.cli.commands import core
+from planguard.cli.main import cli
+from planguard.models.baseline import Baseline
+from planguard.models.benchmark import BenchmarkRun
+from planguard.models.regression import ComparisonReport, RegressionFinding
+from planguard.storage.sqlite_store import SQLiteStore
+from planguard.version import __version__
+
+
+def invoke(*args: str):
+    return CliRunner().invoke(cli, list(args))
+
+
+def test_version_command_and_option():
+    result = invoke("version")
+    assert result.exit_code == 0
+    assert __version__ in result.output
+
+    option = invoke("--version")
+    assert option.exit_code == 0
+    assert __version__ in option.output
+
+
+def test_help_lists_all_commands():
+    result = invoke("--help")
+    assert result.exit_code == 0
+    for command in (
+        "init",
+        "analyze",
+        "benchmark",
+        "compare",
+        "baseline",
+        "report",
+        "index",
+        "gate",
+        "workload",
+        "code",
+        "doctor",
+        "serve",
+        "version",
+    ):
+        assert command in result.output
+
+
+def test_init_creates_project_files(tmp_path):
+    target = tmp_path / "proj"
+    result = invoke("init", "--dir", str(target), "--database-url", "postgresql://u@h/db")
+    assert result.exit_code == 0, result.output
+    assert (target / "planguard.yml").is_file()
+    assert (target / "queries" / "example.sql").is_file()
+    assert (target / ".planguard").is_dir()
+
+    yaml_text = (target / "planguard.yml").read_text(encoding="utf-8")
+    assert "postgresql://u@h/db" in yaml_text
+
+    # Running init again without --force is a configuration error (exit 2).
+    again = invoke("init", "--dir", str(target))
+    assert again.exit_code == 2
+    assert (target / "planguard.yml").read_text(encoding="utf-8") == yaml_text
+
+    # --force overwrites the configuration with defaults.
+    forced = invoke("init", "--dir", str(target), "--force", "--no-example")
+    assert forced.exit_code == 0, forced.output
+    assert "postgresql://u@h/db" not in (target / "planguard.yml").read_text(encoding="utf-8")
+    # Existing files are not deleted by --force.
+    assert (target / "queries" / "example.sql").is_file()
+
+    # A fresh project initialised with --no-example has no query file.
+    fresh = tmp_path / "fresh"
+    assert invoke("init", "--dir", str(fresh), "--no-example").exit_code == 0
+    assert not (fresh / "queries" / "example.sql").exists()
+
+
+def test_baseline_list_empty_project(tmp_path):
+    project = tmp_path / "p"
+    assert invoke("init", "--dir", str(project), "--no-example").exit_code == 0
+
+    result = invoke("baseline", "list", "--config", str(project / "planguard.yml"))
+    assert result.exit_code == 0
+
+    as_json = invoke("baseline", "list", "--config", str(project / "planguard.yml"), "--json")
+    assert as_json.exit_code == 0
+    assert json.loads(as_json.output) == []
+
+
+def test_baseline_export_import_roundtrip(tmp_path):
+    project = tmp_path / "p"
+    assert invoke("init", "--dir", str(project), "--no-example").exit_code == 0
+    config_path = project / "planguard.yml"
+
+    # Seed one baseline through the store (benchmarking needs PostgreSQL).
+    store = SQLiteStore(project / ".planguard" / "planguard.db")
+    store.save_baseline(
+        Baseline(
+            id="b" * 16,
+            query_fingerprint="fp",
+            query_id="q1",
+            query_name="q1",
+            sql="SELECT 1",
+        ),
+        label="main",
+    )
+    store.close()
+
+    export_file = tmp_path / "baselines.json"
+    exported = invoke("baseline", "export", "--config", str(config_path), "-o", str(export_file))
+    assert exported.exit_code == 0, exported.output
+    data = json.loads(export_file.read_text(encoding="utf-8"))
+    assert len(data) == 1 and data[0]["id"] == "b" * 16
+
+    imported = invoke(
+        "baseline", "import", str(export_file), "--config", str(config_path), "--label", "imported"
+    )
+    assert imported.exit_code == 0, imported.output
+
+    listed = invoke("baseline", "list", "--config", str(config_path), "--label", "imported", "--json")
+    assert listed.exit_code == 0
+    assert [b["id"] for b in json.loads(listed.output)] == ["b" * 16]
+
+
+def test_unknown_command_exits_nonzero():
+    result = invoke("does-not-exist")
+    assert result.exit_code != 0
+
+
+def test_commands_accept_config_option(tmp_path):
+    for args in (
+        ["analyze", "--help"],
+        ["benchmark", "--help"],
+        ["compare", "--help"],
+        ["gate", "--help"],
+        ["report", "--help"],
+        ["index", "recommend", "--help"],
+        ["workload", "profile", "--help"],
+        ["code", "extract", "--help"],
+        ["doctor", "--help"],
+    ):
+        result = invoke(*args)
+        assert result.exit_code == 0, (args, result.output)
+        assert "--config" in result.output or args[0] == "workload" or args[0] == "code"
+
+
+class _DummyStore:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _invoke_gate_without_database(monkeypatch, tmp_path, config_body: str, comparison: ComparisonReport, *extra: str):
+    """Run `gate` with the benchmark/comparison/store/report layers stubbed out.
+
+    The failure-policy resolution and exit code path are real; only the parts
+    that would need PostgreSQL or write report files are replaced.
+    """
+    config_path = tmp_path / "planguard.yml"
+    config_path.write_text(config_body, encoding="utf-8")
+    run = BenchmarkRun(id="run-1", kind="benchmark")
+    monkeypatch.setattr(core, "open_store", lambda config: _DummyStore())
+    monkeypatch.setattr(core, "_perform_comparison", lambda *a, **k: ([(run, comparison)], "main"))
+    monkeypatch.setattr(core, "diagnostics_for_run", lambda run, config: [])
+    monkeypatch.setattr(core, "build_report", lambda **kwargs: object())
+    monkeypatch.setattr(core, "emit_report", lambda *a, **k: None)
+    return invoke(
+        "gate",
+        "--config",
+        str(config_path),
+        "--no-html",
+        "--no-json",
+        "--no-markdown",
+        "--format",
+        "terminal",
+        *extra,
+    )
+
+
+def _finding(severity: str) -> ComparisonReport:
+    return ComparisonReport(
+        findings=[
+            RegressionFinding(
+                query_id="q1",
+                query_name="q1",
+                classification="regression",
+                severity=severity,
+            )
+        ],
+        verdict="fail" if severity == "critical" else "warn",
+    )
+
+
+def test_gate_fail_on_precedence_cli_over_ci_over_thresholds(monkeypatch, tmp_path):
+    # thresholds.gate_fail_on: none, ci.fail_on: critical
+    config = (
+        "project: gate-test\n"
+        "thresholds:\n"
+        "  gate_fail_on: none\n"
+        "ci:\n"
+        "  baseline: main\n"
+        "  fail_on: critical\n"
+    )
+
+    # ci.fail_on=critical: a warning regression passes, a critical one fails with 10.
+    warning_result = _invoke_gate_without_database(monkeypatch, tmp_path, config, _finding("warning"))
+    assert warning_result.exit_code == 0, warning_result.output
+    critical_result = _invoke_gate_without_database(monkeypatch, tmp_path, config, _finding("critical"))
+    assert critical_result.exit_code == 10, critical_result.output
+
+    # CLI --fail-on overrides ci.fail_on in both directions.
+    strict = _invoke_gate_without_database(monkeypatch, tmp_path, config, _finding("warning"), "--fail-on", "warning")
+    assert strict.exit_code == 10, strict.output
+    relaxed = _invoke_gate_without_database(monkeypatch, tmp_path, config, _finding("critical"), "--fail-on", "none")
+    assert relaxed.exit_code == 0, relaxed.output
+
+
+def test_gate_falls_back_to_thresholds_gate_fail_on_when_ci_fail_on_unset(monkeypatch, tmp_path):
+    config_warning = "project: gate-test\nthresholds:\n  gate_fail_on: warning\nci:\n  baseline: main\n"
+    result = _invoke_gate_without_database(monkeypatch, tmp_path, config_warning, _finding("warning"))
+    assert result.exit_code == 10, result.output
+
+    config_critical = "project: gate-test\nthresholds:\n  gate_fail_on: critical\nci:\n  baseline: main\n"
+    result = _invoke_gate_without_database(monkeypatch, tmp_path, config_critical, _finding("warning"))
+    assert result.exit_code == 0, result.output
+
+    # Default thresholds.gate_fail_on is "warning".
+    config_default = "project: gate-test\n"
+    result = _invoke_gate_without_database(monkeypatch, tmp_path, config_default, _finding("warning"))
+    assert result.exit_code == 10, result.output

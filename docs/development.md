@@ -1,0 +1,252 @@
+# Development guide
+
+This document covers local setup, running the test suites, the repository
+layout and the conventions used in the codebase.
+
+## Requirements
+
+- Python **3.10+**
+- PostgreSQL **13+** for integration tests and the demo (16 recommended)
+- Optional: Docker (to run a disposable PostgreSQL for tests), `hypopg`
+  extension (hypothetical-index verification)
+
+## Setup
+
+```bash
+git clone <your-plan-guard-checkout> planguard
+cd planguard
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+source .venv/bin/activate
+python -m pip install -e ".[dev,api]"
+planguard --version
+```
+
+The editable install exposes the `planguard` console script and makes
+`src/planguard` importable for tests. The package uses a `src/` layout so tests
+run against the installed package, not the working directory.
+
+## Test suites
+
+| Suite | Command | Needs PostgreSQL? |
+|---|---|---|
+| Unit tests | `python -m pytest -q -m "not integration"` | No |
+| Integration tests | `python -m pytest -q -m integration tests/integration` | Yes |
+| Everything | `python -m pytest -q` | Integration tests skip if no database is reachable |
+| Lint | `python -m pyflakes src/planguard tests` | No |
+| Coverage | `python -m pytest --cov=planguard --cov-report=term-missing -m "not integration"` | No |
+
+`pyproject.toml` registers the `integration` marker and sets `testpaths =
+["tests"]`. Integration tests are marked with `pytestmark =
+pytest.mark.integration` at module level, so `-m "not integration"` deselects
+them even in a full run.
+
+### Unit tests (`tests/unit/`)
+
+| File | Covers |
+|---|---|
+| `test_config.py` | Config loading, env expansion, defaults, validation. |
+| `test_sql_parser.py` | Statement splitting, directives, placeholders, normalisation, fingerprints, qid. |
+| `test_sql_patterns.py` | SQL anti-pattern detection (sqlglot AST). |
+| `test_sql_dependencies.py` | Table/column dependency extraction and schema-change parsing. |
+| `test_plan_parser.py` | PostgreSQL JSON plan → `PlanIR` (fixtures in `tests/fixtures/`). |
+| `test_plan_diff.py` | Structural plan comparison and scan-strategy ranking. |
+| `test_statistics.py` | Latency summaries, IQR outliers, Welch's t-test, Mann-Whitney U, Cohen's d. |
+| `test_diagnostics.py` | Plan-rule diagnostics and SQL pattern findings. |
+| `test_causality.py` | Layered diagnosis and operator attribution. |
+| `test_regression.py` | Scoring, severity, classification, `compare_run`. |
+| `test_index_advisor.py` | Index candidate extraction, coverage, redundancy, write-cost heuristics. |
+| `test_benchmark.py` | Executor, orchestrator, parameter expansion, seeding helpers, workload filtering. |
+| `test_isolation.py` | DSN helpers and isolation provider selection/teardown. |
+| `test_storage.py` | Content-addressed baseline ids, labels, runs, comparisons, reports. |
+| `test_reporting.py` | Terminal/Markdown/HTML/JSON renderers. |
+| `test_code_attribution.py` | Python SQL extractor, qid/fingerprint mapper, diff parsing. |
+| `test_cli.py` | Click commands via `CliRunner` (exit codes, JSON output, files). |
+| `test_api.py` | FastAPI endpoints via `TestClient` (skipped if `fastapi` is not installed). |
+
+Plan fixtures in `tests/fixtures/plan_*.json` are real PostgreSQL `EXPLAIN
+(FORMAT JSON)` shapes (index scan, seq scan, nested loop, hash join, parallel
+plan, sort spill, regressed/improved pair).
+
+> Note: rich console output is not captured by click's `CliRunner`; CLI tests
+> assert on exit codes, generated files and JSON printed to stdout.
+
+### Integration tests (`tests/integration/test_postgres.py`)
+
+Integration tests exercise the real PostgreSQL adapter, isolation providers
+and CLI end-to-end. They read the maintenance database URL from
+`PLANGUARD_TEST_DATABASE_URL` (default
+`postgresql://postgres@localhost:5432/postgres`). The role must be allowed to
+create databases, because each test creates and drops its own throw-away
+`planguard_it_*` database.
+
+```bash
+# Start a disposable server (optional; any reachable PostgreSQL works)
+docker run -d --name planguard-test-pg \
+  -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:16
+
+# Linux/macOS
+export PLANGUARD_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:55432/postgres
+
+# Windows PowerShell
+$env:PLANGUARD_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:55432/postgres"
+
+python -m pytest -q -m integration tests/integration
+```
+
+What is covered:
+
+- `PostgresAdapter`: version, `EXPLAIN (ANALYZE, BUFFERS)`, `measure()` and
+  rollback semantics, `execute()`/`execute_script()`, catalog introspection
+  (`list_tables`, `list_indexes`, `relation_stats`), `has_extension`,
+  `measure_write_cost` (before/after index creation inside a rolled-back
+  transaction), HypoPG (skipped when `hypopg` is not installed).
+- Isolation: `scratch` provider creates a database, applies migrations and seed
+  through the orchestrator, and drops it afterwards.
+- Orchestrator: migrations + seed, dataset sizes, `scratch` isolation, failed
+  queries reported without aborting the run, `setup_target` safety behaviour.
+- Regression pipeline: baseline from a run, comparison, gate failure and
+  success.
+- Workload: `replayable_entries` filters and `replay_workload` against an
+  isolated database (requires `pg_stat_statements` for profiling; replay itself
+  only needs the profile JSON).
+- Index advisor + `test_index` against a live database: recommendations from
+  live plans and catalog indexes, before/after measurement, heuristic and
+  empirical write cost, `mode: none` refusing to touch the target without
+  `allow_external`.
+- CLI: `benchmark`, `compare`, `gate`, `baseline`, `index recommend`,
+  `index test`, `code`, `report`, `doctor` through `CliRunner` against real
+  throw-away databases.
+
+Tests that need optional extensions skip cleanly (`hypopg`), and the whole
+module skips when the maintenance database is unreachable.
+
+## Linting and static checks
+
+```bash
+python -m pyflakes src/planguard tests
+```
+
+CI runs `pyflakes` on Python 3.10–3.13 and the unit tests on the same matrix.
+`pyproject.toml` also contains `[tool.ruff]` and `[tool.mypy]` sections for
+editors/optional local use; `ruff` and `mypy` are not part of the test
+dependencies.
+
+## Repository layout
+
+```
+.
+├── action.yml                      # GitHub composite action (root)
+├── pyproject.toml
+├── LICENSE                         # MIT
+├── README.md
+├── CHANGELOG.md / CONTRIBUTING.md / ROADMAP.md
+├── .github/workflows/
+│   ├── ci.yml                      # unit matrix, integration, demo end-to-end
+│   └── planguard-gate.yml          # reusable gate workflow (workflow_call)
+├── docs/                           # user and contributor documentation
+├── demo/                           # e-commerce demo project (schema, seed, queries, app, configs)
+├── src/planguard/                  # package source (see docs/architecture.md)
+└── tests/
+    ├── conftest.py
+    ├── fixtures/                   # EXPLAIN JSON fixtures
+    ├── unit/                       # fast, database-free tests
+    └── integration/test_postgres.py
+```
+
+Module-by-module responsibilities are described in
+[architecture.md](architecture.md).
+
+## Conventions
+
+- **Typing:** `from __future__ import annotations` everywhere; public functions
+  carry type hints. Pydantic v2 models are used for all data that crosses a
+  boundary (config, plans, runs, baselines, reports, API payloads).
+- **Errors:** raise subclasses of `PlanGuardError` (`ConfigurationError`,
+  `ConnectionError`, `AdapterError` / `UnsupportedDatabaseError`,
+  `PlanParseError`, `SqlParseError`, `BenchmarkError`, `IsolationError`,
+  `StorageError`, `RegressionDetected`). Each carries a stable `exit_code`; the
+  CLI group maps them to the exit codes in [cli.md](cli.md#exit-codes). Include
+  a `hint=` when the user can fix the problem.
+- **No mocks for product code:** production paths always talk to real
+  PostgreSQL. Test doubles live only in unit tests; integration tests use
+  throw-away databases.
+- **Rollback safety:** `adapter.measure()` and `adapter.explain(analyze=True)`
+  always roll back; `adapter.execute()` / `execute_script()` commit and are
+  only used for DDL/setup inside isolated databases (or when the user
+  explicitly opted in via `benchmarks.setup_target`).
+- **Non-isolated safety:** any new command that prepares a database must go
+  through the orchestrator/isolation layer and must not mutate a non-isolated
+  target without explicit opt-in.
+- **Config compatibility:** config models use `extra="forbid"` so typos fail
+  fast. When adding a config field, give it a default and document it in
+  `docs/configuration.md` and `default_config_yaml()`.
+- **Stable identities:** fingerprints and baseline ids are hashes of
+  normalised content. Changing normalisation or the baseline id inputs is a
+  breaking change — update the tests and `CHANGELOG.md`.
+- **Style:** follow the surrounding code; keep modules focused; prefer small
+  pure functions in `analysis/` and `sql/` so they are easy to unit test.
+- **Console output:** use the shared `rich` console from `cli/helpers.py` for
+  human output and `print_json()` for machine output. Never print DSNs without
+  masking the password.
+- **Docs:** user-facing changes update `docs/`, `CHANGELOG.md` and, when
+  relevant, the demo or README.
+
+## Adding things
+
+### A new diagnostic rule
+
+Add a check in `analysis/diagnostics.py` returning `DiagnosticFinding(code=...,
+severity=..., title=..., message=..., evidence=..., recommendation=...)`, call
+it from `analyze_plan()`, add a unit test in `tests/unit/test_diagnostics.py`
+and document the code in `docs/architecture.md`.
+
+### A new SQL anti-pattern
+
+Add an `add(code, title, message, severity=..., evidence=..., recommendation=...)`
+call in `sql/patterns.py`; `analyze_sql()` automatically converts patterns to
+`DiagnosticFinding`s. Add tests in `tests/unit/test_sql_patterns.py`.
+
+### A new index heuristic
+
+Extend `analysis/index_advisor.py` (`recommend_indexes` / `_build_recommendation`).
+Coverage filtering, prefix dedupe, redundancy detection and write-cost
+heuristics apply to candidates automatically. Add fixtures/tests in
+`tests/unit/test_index_advisor.py` and, if it touches live catalog data, an
+integration test.
+
+### A new database adapter
+
+1. Implement `DatabaseAdapter` (`adapters/base.py`) for the database, with a
+   plan parser that produces `PlanIR`.
+2. Register the factory in `adapters/__init__.py` under a new adapter key.
+3. Add fixtures and unit tests for the plan parser and adapter helpers, plus
+   integration tests gated on an environment variable for that database.
+4. Document supported features and limitations.
+
+The analysis, storage, reporting and CLI layers consume `PlanIR` and the shared
+models, so they should not need database-specific changes.
+
+### A new report format
+
+Add a renderer and template in `reporting/` and wire the format name into
+`emit_report()` / `write_report()` and the CLI `--format` choices.
+
+## Running the demo locally
+
+See [demo.md](demo.md). The short version:
+
+```bash
+export PLANGUARD_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+cd demo
+planguard benchmark --label main
+planguard gate --baseline main
+planguard gate --config planguard-regression.yml --baseline main   # exit 10
+```
+
+## Submitting changes
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md). In short: run `pyflakes`, the unit
+tests and (when PostgreSQL is available) the integration tests; update docs
+and `CHANGELOG.md`; keep commits focused and describe the behaviour change and
+how it was verified.

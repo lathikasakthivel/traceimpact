@@ -1,0 +1,171 @@
+# Reusable PlanGuard performance-gate workflow.
+#
+# Call it from a workflow in your repository, for example:
+#
+#   jobs:
+#     performance:
+#       uses: <owner>/planguard/.github/workflows/planguard-gate.yml@main
+#       with:
+#         config: planguard.yml
+#         baseline: main
+#         baseline-file: .planguard-baselines/main.json
+#         install-spec: "git+https://github.com/<owner>/planguard@main"
+#
+# What it does:
+#   1. starts a throw-away PostgreSQL service container;
+#   2. installs PlanGuard (from PyPI, a git URL, or a local checkout);
+#   3. optionally imports a baseline JSON export and binds it to `baseline`;
+#   4. runs `planguard gate` (benchmark -> compare -> reports -> exit code);
+#   5. publishes the Markdown report to the job summary and uploads reports.
+#
+# Exit codes: 0 = gate passed, 10 = regressions exceeded the policy, other
+# non-zero values are configuration / connection / isolation errors.
+
+name: PlanGuard Gate (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path to planguard.yml (relative to working-directory).
+        type: string
+        default: planguard.yml
+      baseline:
+        description: Baseline label or id to compare against. Empty uses ci.baseline from the config.
+        type: string
+        default: ""
+      baseline-file:
+        description: Optional baseline JSON export (from `planguard baseline export`) to import before gating.
+        type: string
+        default: ""
+      fail-on:
+        description: "none | warning | critical. Empty uses ci.fail_on, then thresholds.gate_fail_on."
+        type: string
+        default: ""
+      database-url:
+        description: PostgreSQL URL. Defaults to the service container started by this workflow.
+        type: string
+        default: postgresql://postgres:postgres@localhost:5432/postgres
+      install-spec:
+        description: pip install target for PlanGuard (PyPI name, git URL, or local path).
+        type: string
+        default: planguard
+      python-version:
+        type: string
+        default: "3.12"
+      postgres-image:
+        type: string
+        default: postgres:16
+      working-directory:
+        description: Directory that contains planguard.yml.
+        type: string
+        default: "."
+      report-dir:
+        description: Directory where HTML/JSON/Markdown reports are written.
+        type: string
+        default: reports
+      extra-args:
+        description: Extra arguments appended to `planguard gate`.
+        type: string
+        default: ""
+      artifact-name:
+        description: Name of the uploaded reports artifact.
+        type: string
+        default: planguard-reports
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: PlanGuard gate
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ${{ inputs.postgres-image }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install PlanGuard
+        env:
+          PLANGUARD_INSTALL_SPEC: ${{ inputs.install-spec }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "$PLANGUARD_INSTALL_SPEC"
+
+      - name: Import baseline (optional)
+        if: ${{ inputs.baseline-file != '' }}
+        env:
+          PLANGUARD_CONFIG: ${{ inputs.config }}
+          PLANGUARD_BASELINE: ${{ inputs.baseline }}
+          PLANGUARD_BASELINE_FILE: ${{ inputs.baseline-file }}
+        run: |
+          args=(--config "$PLANGUARD_CONFIG")
+          if [ -n "$PLANGUARD_BASELINE" ]; then
+            args+=(--label "$PLANGUARD_BASELINE" --replace-label)
+          fi
+          planguard baseline import "$PLANGUARD_BASELINE_FILE" "${args[@]}"
+
+      - name: Run PlanGuard gate
+        env:
+          PLANGUARD_CONFIG: ${{ inputs.config }}
+          PLANGUARD_BASELINE: ${{ inputs.baseline }}
+          PLANGUARD_FAIL_ON: ${{ inputs.fail-on }}
+          PLANGUARD_DB_URL: ${{ inputs.database-url }}
+          PLANGUARD_REPORT_DIR: ${{ inputs.report-dir }}
+          PLANGUARD_EXTRA_ARGS: ${{ inputs.extra-args }}
+        run: |
+          args=(--config "$PLANGUARD_CONFIG" --report-dir "$PLANGUARD_REPORT_DIR")
+          if [ -n "$PLANGUARD_BASELINE" ]; then
+            args+=(--baseline "$PLANGUARD_BASELINE")
+          fi
+          if [ -n "$PLANGUARD_FAIL_ON" ]; then
+            args+=(--fail-on "$PLANGUARD_FAIL_ON")
+          fi
+          if [ -n "$PLANGUARD_DB_URL" ]; then
+            args+=(--db "$PLANGUARD_DB_URL")
+          fi
+          # shellcheck disable=SC2086
+          planguard gate "${args[@]}" $PLANGUARD_EXTRA_ARGS
+
+      - name: Publish Markdown report to the job summary
+        if: always()
+        env:
+          PLANGUARD_REPORT_DIR: ${{ inputs.report-dir }}
+        run: |
+          report="$PLANGUARD_REPORT_DIR/planguard-report.md"
+          if [ ! -f "$report" ]; then
+            # Fall back to the first Markdown report if ci.markdown_report was customised.
+            report="$(find "$PLANGUARD_REPORT_DIR" -maxdepth 2 -name '*.md' -type f 2>/dev/null | sort | head -n 1)"
+          fi
+          if [ -n "$report" ] && [ -f "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No Markdown report found in $PLANGUARD_REPORT_DIR" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload PlanGuard reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.working-directory }}/${{ inputs.report-dir }}
+          if-no-files-found: warn

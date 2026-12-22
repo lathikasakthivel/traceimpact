@@ -1,0 +1,47 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Limit",
+      "Parallel Aware": false,
+      "Startup Cost": 0.43,
+      "Total Cost": 59.2,
+      "Plan Rows": 20,
+      "Plan Width": 44,
+      "Actual Startup Time": 0.05,
+      "Actual Total Time": 0.12,
+      "Actual Rows": 20,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 4,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Index Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Scan Direction": "Backward",
+          "Index Name": "idx_orders_customer_created_at",
+          "Relation Name": "orders",
+          "Alias": "o",
+          "Startup Cost": 0.43,
+          "Total Cost": 59.2,
+          "Plan Rows": 20,
+          "Plan Width": 44,
+          "Actual Startup Time": 0.03,
+          "Actual Total Time": 0.1,
+          "Actual Rows": 20,
+          "Actual Loops": 1,
+          "Output": ["o.id", "o.status", "o.total", "o.created_at"],
+          "Index Cond": "(o.customer_id = 250)",
+          "Shared Hit Blocks": 44,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0
+        }
+      ]
+    },
+    "Planning Time": 0.08,
+    "Execution Time": 0.31
+  }
+]

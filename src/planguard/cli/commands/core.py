@@ -1,0 +1,664 @@
+"""Core CLI commands: init, analyze, benchmark, compare, gate, report, doctor, version."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+import click
+from rich.markup import escape
+from rich.table import Table
+
+from planguard.adapters import create_adapter
+from planguard.analysis.regression import compare_run
+from planguard.benchmark.isolation import docker_available
+from planguard.benchmark.orchestrator import run_benchmark
+from planguard.cli.helpers import (
+    build_report,
+    console,
+    diagnostics_for_run,
+    emit_report,
+    exit_with_gate,
+    fail_on_threshold,
+    index_report_for_run,
+    make_executor_options,
+    open_store,
+    parse_dataset_sizes,
+    resolve_queries,
+)
+from planguard.config import Config, default_config_yaml, load_config
+from planguard.errors import ConfigurationError, PlanGuardError, StorageError
+from planguard.git_utils import is_git_repo
+from planguard.reporting.renderers import write_report
+from planguard.sql.query_files import resolve_query_globs
+from planguard.version import __version__
+
+_EXAMPLE_QUERY = """\
+-- name: example_query
+-- Example benchmark query. Replace with queries that matter to your application.
+-- params: id=1
+SELECT id, name
+FROM example_table
+WHERE id = :id;
+"""
+
+
+@click.command("init")
+@click.option("--dir", "directory", type=click.Path(file_okay=False), default=".", show_default=True, help="Project directory.")
+@click.option("--database-url", default=None, help="Database URL to write into planguard.yml.")
+@click.option("--force", is_flag=True, help="Overwrite an existing planguard.yml.")
+@click.option("--example/--no-example", default=True, help="Create an example query file.")
+def init_cmd(directory, database_url, force, example) -> None:
+    """Create a PlanGuard configuration in a project."""
+    root = Path(directory).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    config_file = root / "planguard.yml"
+    if config_file.exists() and not force:
+        raise ConfigurationError(
+            f"{config_file} already exists.",
+            hint="Use --force to overwrite it.",
+        )
+    yaml_text = default_config_yaml()
+    if database_url:
+        import re
+
+        yaml_text = re.sub(
+            r"^  url: .*$",
+            f"  url: {database_url}",
+            yaml_text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    config_file.write_text(yaml_text, encoding="utf-8")
+    (root / ".planguard").mkdir(exist_ok=True)
+    created = [config_file]
+    if example:
+        queries_dir = root / "queries"
+        queries_dir.mkdir(exist_ok=True)
+        example_file = queries_dir / "example.sql"
+        if not example_file.exists():
+            example_file.write_text(_EXAMPLE_QUERY, encoding="utf-8")
+            created.append(example_file)
+    console.print("[green]PlanGuard initialised.[/green]")
+    for path in created:
+        console.print(f"  created {path}")
+    console.print(
+        "\nNext steps:\n"
+        "  1. Set your database URL:  export PLANGUARD_DATABASE_URL=postgresql://user:pass@localhost:5432/mydb\n"
+        "  2. Add queries under queries/ (or set benchmarks.queries in planguard.yml)\n"
+        "  3. Capture a baseline:     planguard benchmark --label main\n"
+        "  4. Analyse plans:          planguard analyze\n"
+        "  5. Check for regressions:  planguard gate --baseline main"
+    )
+
+
+def _index_report(config: Config, run, queries, db_override, *, use_hypopg: bool, enabled: bool):
+    if not enabled:
+        return None
+    adapter = None
+    try:
+        if use_hypopg and (config.isolation.mode or "none").lower() == "none":
+            dsn = config.database_url(db_override)
+            if dsn:
+                adapter = create_adapter(
+                    dsn,
+                    adapter=config.database.adapter,
+                    connect_timeout=config.database.connect_timeout,
+                    statement_timeout_ms=config.database.statement_timeout_ms,
+                )
+                adapter.connect()
+        return index_report_for_run(run, queries, config, adapter=adapter, use_hypopg=use_hypopg)
+    except Exception as exc:  # index advice should never break the main flow
+        console.print(f"[yellow]Index recommendation skipped: {escape(str(exc))}[/yellow]")
+        return None
+    finally:
+        if adapter is not None:
+            adapter.close()
+
+
+# ---------------------------------------------------------------------------
+# analyze
+# ---------------------------------------------------------------------------
+
+
+@click.command("analyze")
+@click.option("--config", "config_path", type=click.Path(), default=None, help="Path to planguard.yml.")
+@click.option("--db", "db_override", default=None, help="Database URL override.")
+@click.option("--queries", multiple=True, type=click.Path(), help="Query files/dirs/globs (overrides config).")
+@click.option("--iterations", type=int, default=None, help="Measured iterations per query.")
+@click.option("--warmup", type=int, default=None, help="Warmup iterations per query.")
+@click.option("--concurrency", type=int, default=None, help="Concurrent benchmark workers.")
+@click.option("--dataset-sizes", multiple=True, type=int, help="Dataset sizes to benchmark.")
+@click.option("--no-isolation", is_flag=True, help="Run against the configured database (skip scratch/docker).")
+@click.option("--index/--no-index", default=False, help="Also produce index recommendations.")
+@click.option("--hypopg/--no-hypopg", default=True, help="Use HypoPG (when installed) to verify index candidates.")
+@click.option("--format", "fmt", type=click.Choice(["terminal", "json", "md", "markdown", "html"]), default="terminal", show_default=True)
+@click.option("--output", "-o", default=None, help="Report output file.")
+@click.option("--save", is_flag=True, help="Save the benchmark run in the metadata store.")
+def analyze_cmd(
+    config_path,
+    db_override,
+    queries,
+    iterations,
+    warmup,
+    concurrency,
+    dataset_sizes,
+    no_isolation,
+    index,
+    hypopg,
+    fmt,
+    output,
+    save,
+) -> None:
+    """Capture execution plans, measure queries and diagnose performance issues."""
+    config = load_config(config_path)
+    query_list = resolve_queries(config, queries or None)
+    options = make_executor_options(config, iterations=iterations, warmup=warmup, concurrency=concurrency)
+    runs = run_benchmark(
+        config,
+        query_list,
+        dsn_override=db_override,
+        use_isolation=False if no_isolation else None,
+        dataset_sizes=parse_dataset_sizes(dataset_sizes),
+        options=options,
+        kind="analyze",
+    )
+    run = runs[0]
+    if save or len(runs) > 1:
+        with open_store(config) as store:
+            for r in runs:
+                store.save_run(r)
+    diagnostics = diagnostics_for_run(run, config)
+    index_report = _index_report(config, run, query_list, db_override, use_hypopg=hypopg, enabled=index)
+    report = build_report(
+        config=config,
+        title=f"PlanGuard Analysis — {config.project}",
+        kind="analysis",
+        run=run,
+        diagnostics=diagnostics,
+        index_report=index_report,
+    )
+    emit_report(report, fmt=fmt, output=output)
+
+
+# ---------------------------------------------------------------------------
+# benchmark
+# ---------------------------------------------------------------------------
+
+
+@click.command("benchmark")
+@click.option("--config", "config_path", type=click.Path(), default=None)
+@click.option("--db", "db_override", default=None)
+@click.option("--queries", multiple=True, type=click.Path())
+@click.option("--label", default=None, help="Save resulting baselines under this label.")
+@click.option("--iterations", type=int, default=None)
+@click.option("--warmup", type=int, default=None)
+@click.option("--concurrency", type=int, default=None)
+@click.option("--dataset-sizes", multiple=True, type=int)
+@click.option("--no-isolation", is_flag=True)
+@click.option("--no-save", is_flag=True, help="Do not save the run or baselines.")
+@click.option("--index", "with_index", is_flag=True, help="Include index recommendations in the report.")
+@click.option("--format", "fmt", type=click.Choice(["terminal", "json", "md", "markdown", "html"]), default="terminal", show_default=True)
+@click.option("--output", "-o", default=None)
+def benchmark_cmd(
+    config_path,
+    db_override,
+    queries,
+    label,
+    iterations,
+    warmup,
+    concurrency,
+    dataset_sizes,
+    no_isolation,
+    no_save,
+    with_index,
+    fmt,
+    output,
+) -> None:
+    """Benchmark queries and (by default) store baselines."""
+    config = load_config(config_path)
+    query_list = resolve_queries(config, queries or None)
+    options = make_executor_options(config, iterations=iterations, warmup=warmup, concurrency=concurrency)
+    runs = run_benchmark(
+        config,
+        query_list,
+        dsn_override=db_override,
+        use_isolation=False if no_isolation else None,
+        dataset_sizes=parse_dataset_sizes(dataset_sizes),
+        options=options,
+        kind="benchmark",
+    )
+
+    store = None if no_save else open_store(config)
+    try:
+        for i, run in enumerate(runs):
+            saved_baselines = []
+            if store is not None:
+                store.save_run(run)
+                saved_baselines = store.save_run_as_baselines(run, label=label)
+            diagnostics = diagnostics_for_run(run, config)
+            index_report = _index_report(config, run, query_list, db_override, use_hypopg=False, enabled=with_index)
+            title = f"PlanGuard Benchmark — {config.project}" + (f" (dataset {run.dataset_size})" if run.dataset_size else "")
+            report = build_report(
+                config=config,
+                title=title,
+                kind="benchmark",
+                run=run,
+                diagnostics=diagnostics,
+                index_report=index_report,
+            )
+            out = output
+            if output and len(runs) > 1:
+                out = _suffixed(output, i + 1, run.dataset_size)
+            emit_report(report, fmt=fmt, output=out)
+            if store is not None and saved_baselines:
+                console.print(
+                    f"[green]Saved {len(saved_baselines)} baseline(s)[/green]"
+                    + (f" under label '[bold]{label}[/bold]'" if label else "")
+                    + f" · run id [bold]{run.id}[/bold]"
+                )
+            failures = run.failures()
+            if failures:
+                console.print(f"[yellow]{len(failures)} query(ies) failed:[/yellow] " + ", ".join(q.query_id for q in failures))
+    finally:
+        if store is not None:
+            store.close()
+
+
+def _suffixed(path: str, index: int, dataset_size: Optional[int]) -> str:
+    p = Path(path)
+    suffix = f".ds{dataset_size}" if dataset_size is not None else f".{index}"
+    return str(p.with_name(f"{p.stem}{suffix}{p.suffix}"))
+
+
+# ---------------------------------------------------------------------------
+# compare / gate
+# ---------------------------------------------------------------------------
+
+
+def _perform_comparison(
+    config: Config,
+    *,
+    baseline_ref: Optional[str],
+    run_id: Optional[str],
+    queries: tuple[str, ...],
+    db_override: Optional[str],
+    iterations: Optional[int],
+    warmup: Optional[int],
+    concurrency: Optional[int],
+    dataset_sizes: tuple[int, ...],
+    no_isolation: bool,
+    store,
+) -> tuple[list[tuple[object, object]], Optional[str]]:
+    """Run (or load) a benchmark and compare it with baselines.
+
+    Returns a list of ``(run, comparison)`` pairs and the resolved baseline label.
+    """
+    baselines, resolved_label = store.resolve_baselines(baseline_ref)
+    if not baselines:
+        raise StorageError(
+            "No baselines available to compare against.",
+            hint="Create one first: planguard benchmark --label main",
+        )
+    if run_id:
+        run = store.get_run(run_id)
+        if run is None:
+            raise StorageError(f"Run '{run_id}' not found.")
+        runs = [run]
+    else:
+        query_list = resolve_queries(config, queries or None)
+        options = make_executor_options(config, iterations=iterations, warmup=warmup, concurrency=concurrency)
+        runs = run_benchmark(
+            config,
+            query_list,
+            dsn_override=db_override,
+            use_isolation=False if no_isolation else None,
+            dataset_sizes=parse_dataset_sizes(dataset_sizes),
+            options=options,
+            kind="compare",
+        )
+        for run in runs:
+            store.save_run(run)
+    pairs = []
+    for run in runs:
+        comparison = compare_run(
+            baselines,
+            run,
+            thresholds=config.thresholds,
+            regression_config=config.regression,
+            baseline_label=resolved_label,
+        )
+        store.save_comparison(comparison)
+        pairs.append((run, comparison))
+    return pairs, resolved_label
+
+
+@click.command("compare")
+@click.option("--config", "config_path", type=click.Path(), default=None)
+@click.option("--db", "db_override", default=None)
+@click.option("--baseline", "baseline_ref", default=None, help="Baseline label, baseline id, or 'latest' (default).")
+@click.option("--run", "run_id", default=None, help="Compare a stored run instead of benchmarking now.")
+@click.option("--queries", multiple=True, type=click.Path())
+@click.option("--iterations", type=int, default=None)
+@click.option("--warmup", type=int, default=None)
+@click.option("--concurrency", type=int, default=None)
+@click.option("--dataset-sizes", multiple=True, type=int)
+@click.option("--no-isolation", is_flag=True)
+@click.option("--fail-on", type=click.Choice(["none", "warning", "critical"]), default="none", show_default=True)
+@click.option("--index", "with_index", is_flag=True)
+@click.option("--format", "fmt", type=click.Choice(["terminal", "json", "md", "markdown", "html"]), default="terminal", show_default=True)
+@click.option("--output", "-o", default=None)
+def compare_cmd(
+    config_path,
+    db_override,
+    baseline_ref,
+    run_id,
+    queries,
+    iterations,
+    warmup,
+    concurrency,
+    dataset_sizes,
+    no_isolation,
+    fail_on,
+    with_index,
+    fmt,
+    output,
+) -> None:
+    """Compare current performance against a stored baseline."""
+    config = load_config(config_path)
+    with open_store(config) as store:
+        pairs, _ = _perform_comparison(
+            config,
+            baseline_ref=baseline_ref,
+            run_id=run_id,
+            queries=queries,
+            db_override=db_override,
+            iterations=iterations,
+            warmup=warmup,
+            concurrency=concurrency,
+            dataset_sizes=dataset_sizes,
+            no_isolation=no_isolation,
+            store=store,
+        )
+        failing = None
+        for i, (run, comparison) in enumerate(pairs):
+            query_list = resolve_queries(config, queries or None) if with_index else []
+            index_report = (
+                _index_report(config, run, query_list, db_override, use_hypopg=False, enabled=True)
+                if with_index
+                else None
+            )
+            report = build_report(
+                config=config,
+                title=f"PlanGuard Comparison — {config.project}",
+                kind="comparison",
+                run=run,
+                comparison=comparison,
+                diagnostics=diagnostics_for_run(run, config),
+                index_report=index_report,
+            )
+            out = _suffixed(output, i + 1, run.dataset_size) if (output and len(pairs) > 1) else output
+            emit_report(report, fmt=fmt, output=out)
+            if failing is None and fail_on_threshold(comparison, fail_on):
+                failing = comparison
+        if failing is not None:
+            exit_with_gate(failing, fail_on)
+
+
+@click.command("gate")
+@click.option("--config", "config_path", type=click.Path(), default=None)
+@click.option("--db", "db_override", default=None)
+@click.option("--baseline", "baseline_ref", default=None, help="Baseline label/id (default: ci.baseline).")
+@click.option("--fail-on", type=click.Choice(["none", "warning", "critical"]), default=None, help="Default: ci.fail_on, then thresholds.gate_fail_on.")
+@click.option("--queries", multiple=True, type=click.Path())
+@click.option("--iterations", type=int, default=None)
+@click.option("--warmup", type=int, default=None)
+@click.option("--concurrency", type=int, default=None)
+@click.option("--dataset-sizes", multiple=True, type=int)
+@click.option("--no-isolation", is_flag=True)
+@click.option("--report-dir", default=None, help="Directory for HTML/JSON/Markdown reports (default: project root).")
+@click.option("--html/--no-html", default=True, help="Write the HTML report.")
+@click.option("--json/--no-json", "write_json", default=True, show_default=True, help="Write the JSON report.")
+@click.option("--markdown/--no-markdown", default=True, help="Write the Markdown report.")
+@click.option("--update-baseline", is_flag=True, help="Save the current run as the new baseline for the baseline label.")
+@click.option("--format", "fmt", type=click.Choice(["terminal", "json", "md", "markdown"]), default="terminal", show_default=True)
+def gate_cmd(
+    config_path,
+    db_override,
+    baseline_ref,
+    fail_on,
+    queries,
+    iterations,
+    warmup,
+    concurrency,
+    dataset_sizes,
+    no_isolation,
+    report_dir,
+    html,
+    write_json,
+    markdown,
+    update_baseline,
+    fmt,
+) -> None:
+    """CI gate: benchmark, compare against a baseline, write reports and fail on regressions."""
+    config = load_config(config_path)
+    baseline_ref = baseline_ref or config.ci.baseline
+    fail_on = fail_on or config.ci.fail_on or config.thresholds.gate_fail_on
+    report_root = Path(report_dir) if report_dir else Path(config.project_root or Path.cwd())
+
+    with open_store(config) as store:
+        pairs, resolved_label = _perform_comparison(
+            config,
+            baseline_ref=baseline_ref,
+            run_id=None,
+            queries=queries,
+            db_override=db_override,
+            iterations=iterations,
+            warmup=warmup,
+            concurrency=concurrency,
+            dataset_sizes=dataset_sizes,
+            no_isolation=no_isolation,
+            store=store,
+        )
+        failing = False
+        worst_pair = pairs[0]
+        for i, (run, comparison) in enumerate(pairs):
+            diagnostics = diagnostics_for_run(run, config)
+            report = build_report(
+                config=config,
+                title=f"PlanGuard Gate — {config.project}",
+                kind="gate",
+                run=run,
+                comparison=comparison,
+                diagnostics=diagnostics,
+            )
+            if fmt in {"terminal", "json"}:
+                emit_report(report, fmt=fmt, quiet=(fmt == "terminal" and len(pairs) > 1 and i > 0))
+            written: list[str] = []
+            suffix = f".ds{run.dataset_size}" if (len(pairs) > 1 and run.dataset_size is not None) else (f".{i + 1}" if len(pairs) > 1 else "")
+            if html:
+                path = report_root / _with_suffix(config.ci.report, suffix)
+                write_report(report, path, fmt="html")
+                store.save_report(kind="gate", format="html", path=str(path), metadata={"run_id": run.id, "verdict": comparison.verdict})
+                written.append(str(path))
+            if write_json:
+                path = report_root / _with_suffix(config.ci.json_report, suffix)
+                write_report(report, path, fmt="json")
+                store.save_report(kind="gate", format="json", path=str(path), metadata={"run_id": run.id, "verdict": comparison.verdict})
+                written.append(str(path))
+            if markdown:
+                path = report_root / _with_suffix(config.ci.markdown_report, suffix)
+                write_report(report, path, fmt="markdown")
+                store.save_report(kind="gate", format="markdown", path=str(path), metadata={"run_id": run.id, "verdict": comparison.verdict})
+                written.append(str(path))
+            for path in written:
+                console.print(f"[green]Report written to[/green] {path}")
+            if fail_on_threshold(comparison, fail_on):
+                failing = True
+                worst_pair = (run, comparison)
+            if update_baseline and not update_baseline_failed(comparison):
+                store.save_run_as_baselines(run, label=resolved_label or baseline_ref)
+
+        if failing:
+            run, comparison = worst_pair
+            exit_with_gate(comparison, fail_on)
+
+
+def update_baseline_failed(comparison) -> bool:
+    return any(f.classification in {"regression", "error"} for f in comparison.findings)
+
+
+def _with_suffix(name: str, suffix: str) -> str:
+    if not suffix:
+        return name
+    p = Path(name)
+    return str(p.with_name(f"{p.stem}{suffix}{p.suffix}"))
+
+
+# ---------------------------------------------------------------------------
+# report
+# ---------------------------------------------------------------------------
+
+
+@click.command("report")
+@click.option("--config", "config_path", type=click.Path(), default=None)
+@click.option("--run", "run_id", default="latest", show_default=True, help="Stored run id or 'latest'.")
+@click.option("--comparison", "comparison_id", default=None, help="Stored comparison id or 'latest'.")
+@click.option("--index", "with_index", is_flag=True, help="Include index recommendations.")
+@click.option("--format", "fmt", type=click.Choice(["terminal", "json", "md", "markdown", "html"]), default="html", show_default=True)
+@click.option("--output", "-o", default=None, help="Output file (default: planguard-report.<ext>).")
+def report_cmd(config_path, run_id, comparison_id, with_index, fmt, output) -> None:
+    """Generate a report from a stored benchmark run and/or comparison."""
+    config = load_config(config_path)
+    with open_store(config) as store:
+        run = None
+        if run_id:
+            if run_id == "latest":
+                runs = store.list_runs(limit=1)
+                if not runs:
+                    raise StorageError("No stored runs found.", hint="Run 'planguard benchmark' or 'planguard analyze --save' first.")
+                run = store.get_run(runs[0]["id"])
+            else:
+                run = store.get_run(run_id)
+                if run is None:
+                    raise StorageError(f"Run '{run_id}' not found.")
+        comparison = None
+        if comparison_id:
+            if comparison_id == "latest":
+                comps = store.list_comparisons(limit=1)
+                if not comps:
+                    raise StorageError("No stored comparisons found.", hint="Run 'planguard compare' or 'planguard gate' first.")
+                comparison = store.get_comparison(comps[0]["id"])
+            else:
+                comparison = store.get_comparison(comparison_id)
+                if comparison is None:
+                    raise StorageError(f"Comparison '{comparison_id}' not found.")
+        if run is None and comparison is None:
+            raise StorageError("Nothing to report: no run or comparison selected.")
+
+        diagnostics = diagnostics_for_run(run, config) if run is not None else []
+        index_report = None
+        if with_index and run is not None:
+            queries = resolve_queries(config, None)
+            index_report = index_report_for_run(run, queries, config, adapter=None, use_hypopg=False)
+        title = f"PlanGuard Report — {config.project}"
+        report = build_report(
+            config=config,
+            title=title,
+            kind="report",
+            run=run,
+            comparison=comparison,
+            diagnostics=diagnostics,
+            index_report=index_report,
+        )
+        emit_report(report, fmt=fmt, output=output)
+        if fmt not in {"terminal"}:
+            path = output or {
+                "json": "planguard-report.json",
+                "md": "planguard-report.md",
+                "markdown": "planguard-report.md",
+                "html": "planguard-report.html",
+            }.get(fmt, "planguard-report.out")
+            try:
+                store.save_report(kind="report", format=fmt, path=str(path))
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# doctor / version
+# ---------------------------------------------------------------------------
+
+
+@click.command("doctor")
+@click.option("--config", "config_path", type=click.Path(), default=None)
+@click.option("--db", "db_override", default=None)
+def doctor_cmd(config_path, db_override) -> None:
+    """Check configuration, database connectivity, extensions and tooling."""
+    table = Table(title="PlanGuard doctor", header_style="bold")
+    table.add_column("Check")
+    table.add_column("Status")
+    table.add_column("Detail")
+
+    def add(name: str, ok: Optional[bool], detail: str) -> None:
+        status = "[green]OK[/green]" if ok else ("[yellow]WARN[/yellow]" if ok is None else "[red]FAIL[/red]")
+        table.add_row(name, status, detail)
+
+    try:
+        config = load_config(config_path)
+    except PlanGuardError as exc:
+        add("Configuration", False, str(exc).splitlines()[0])
+        console.print(table)
+        raise
+    add("Configuration", True, config.source_path or "defaults (no planguard.yml found)")
+
+    dsn = config.database_url(db_override)
+    if not dsn:
+        add("Database URL", False, "not configured (set database.url, --db or PLANGUARD_DATABASE_URL)")
+    else:
+        masked = _mask_dsn(dsn)
+        try:
+            adapter = create_adapter(
+                dsn,
+                adapter=config.database.adapter,
+                connect_timeout=config.database.connect_timeout,
+                statement_timeout_ms=config.database.statement_timeout_ms,
+            )
+            adapter.connect()
+            add("Database connection", True, f"{masked} · server {adapter.server_version()}")
+            add("pg_stat_statements", adapter.has_extension("pg_stat_statements"), "workload profile/replay available" if adapter.has_extension("pg_stat_statements") else "optional: CREATE EXTENSION pg_stat_statements")
+            add("HypoPG", adapter.has_extension("hypopg"), "hypothetical index verification available" if adapter.has_extension("hypopg") else "optional: CREATE EXTENSION hypopg")
+            adapter.close()
+        except PlanGuardError as exc:
+            add("Database connection", False, str(exc).splitlines()[0])
+
+    add("Docker", docker_available(), "available for isolation.mode=docker" if docker_available() else "not running (use isolation.mode=scratch or none)")
+    add("Git repository", is_git_repo(config.project_root), "commit metadata will be recorded" if is_git_repo(config.project_root) else "not a git repo (commit metadata unavailable)")
+
+    try:
+        with open_store(config) as store:
+            stats = store.stats()
+        add("Metadata store", True, f"{config.metadata.path} · {stats['baselines']} baselines, {stats['runs']} runs")
+    except PlanGuardError as exc:
+        add("Metadata store", False, str(exc).splitlines()[0])
+
+    try:
+        patterns = list(config.benchmarks.queries)
+        files = resolve_query_globs(patterns, base_dir=config.project_root) if patterns else []
+        add("Query files", bool(files) if files else None, f"{len(files)} file(s) matched" if files else "no query files matched benchmarks.queries")
+    except Exception as exc:
+        add("Query files", False, str(exc))
+
+    console.print(table)
+
+
+def _mask_dsn(dsn: str) -> str:
+    import re
+
+    return re.sub(r"(://[^:/@]+):([^@]+)@", r"\1:***@", dsn)
+
+
+@click.command("version")
+def version_cmd() -> None:
+    """Print the PlanGuard version."""
+    click.echo(f"planguard {__version__}")

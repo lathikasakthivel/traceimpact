@@ -1,0 +1,75 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Join Type": "Inner",
+      "Startup Cost": 45.0,
+      "Total Cost": 210.5,
+      "Plan Rows": 5000,
+      "Plan Width": 48,
+      "Actual Startup Time": 4.2,
+      "Actual Total Time": 9.8,
+      "Actual Rows": 5000,
+      "Actual Loops": 1,
+      "Hash Cond": "(oi.order_id = o.id)",
+      "Shared Hit Blocks": 30,
+      "Shared Read Blocks": 150,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Relation Name": "orders",
+          "Alias": "o",
+          "Startup Cost": 0.0,
+          "Total Cost": 120.5,
+          "Plan Rows": 500,
+          "Plan Width": 16,
+          "Actual Startup Time": 0.02,
+          "Actual Total Time": 2.1,
+          "Actual Rows": 500,
+          "Actual Loops": 1,
+          "Filter": "(o.customer_id = 1)",
+          "Shared Hit Blocks": 5,
+          "Shared Read Blocks": 100
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Startup Cost": 30.0,
+          "Total Cost": 30.0,
+          "Plan Rows": 1000,
+          "Plan Width": 36,
+          "Actual Startup Time": 1.2,
+          "Actual Total Time": 1.2,
+          "Actual Rows": 1000,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 0,
+          "Shared Read Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Relation Name": "order_items",
+              "Alias": "oi",
+              "Startup Cost": 0.0,
+              "Total Cost": 30.0,
+              "Plan Rows": 1000,
+              "Plan Width": 36,
+              "Actual Startup Time": 0.05,
+              "Actual Total Time": 1.1,
+              "Actual Rows": 1000,
+              "Actual Loops": 1,
+              "Shared Hit Blocks": 25,
+              "Shared Read Blocks": 50
+            }
+          ]
+        }
+      ]
+    },
+    "Planning Time": 0.2,
+    "Execution Time": 10.1
+  }
+]

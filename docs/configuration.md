@@ -1,0 +1,358 @@
+# Configuration reference
+
+PlanGuard is configured by `planguard.yml` (also accepted: `planguard.yaml`,
+`.planguard.yml`, `.planguard.yaml`). PlanGuard looks for the file in the
+current directory and its parents; `--config PATH` on any command points at a
+specific file. If no file is found, built-in defaults are used and the current
+directory is treated as the project root.
+
+Relative paths in the configuration (query globs, migrations, seed scripts,
+the metadata store, report files, `code.roots`) are resolved against the
+directory that contains the config file.
+
+`planguard init` writes a commented template of this file.
+
+---
+
+## Environment variable expansion
+
+Any string value in the YAML can reference environment variables:
+
+```yaml
+database:
+  url: ${PLANGUARD_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
+```
+
+| Syntax | Behaviour |
+|---|---|
+| `${VAR}` | Value of `VAR`, or an empty string when unset. |
+| `${VAR:-default}` | Value of `VAR`, or `default` when `VAR` is unset. |
+
+Expansion runs before validation, recursively through strings, lists and
+mappings. This works in any string field (URLs, paths, labels, report names).
+
+### Environment variables read by PlanGuard
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `PLANGUARD_DATABASE_URL` | all database commands | Fallback database URL when neither `--db` nor `database.url` is set. |
+| `DATABASE_URL` | all database commands | Last-resort fallback database URL. |
+| `PLANGUARD_DATASET_SIZE` | seed scripts | Requested dataset size for the current isolated run. |
+| `PLANGUARD_TEST_DATABASE_URL` | integration tests | PostgreSQL maintenance URL for `tests/integration`. |
+
+Database URL precedence: `--db URL` → `database.url` → `PLANGUARD_DATABASE_URL`
+→ `DATABASE_URL`.
+
+---
+
+## Full reference
+
+```yaml
+project: my-app                      # name used in reports and the API
+
+database:
+  url: ${PLANGUARD_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
+  adapter: postgres                  # adapter registry key (only "postgres" ships today)
+  connect_timeout: 5                 # seconds
+  statement_timeout_ms: 120000       # cap for EXPLAIN ANALYZE / measured statements
+
+metadata:
+  store: sqlite                      # only "sqlite" ships today
+  path: .planguard/planguard.db
+
+benchmarks:
+  iterations: 20                     # measured executions per query/parameter set
+  warmup: 3                          # unmeasured warmup executions
+  concurrency: 1                     # worker threads (each uses its own connection)
+  timeout_ms: 120000
+  queries:                           # files, directories or globs (relative to project root)
+    - queries/**/*.sql
+  dataset_sizes: []                  # e.g. [1000, 10000]; each size is a separate run
+  migrations_dir: migrations/        # applied in sorted filename order in isolated runs
+  migrations_pattern: "*.sql"
+  migrations_include: []             # fnmatch allow-list on migration filenames
+  migrations_exclude: []             # fnmatch deny-list on migration filenames
+  seed_script: scripts/seed.py       # Python script, or use seed_sql (not both)
+  seed_sql: seed.sql
+  parameter_sweep: true              # false = measure only the first parameter set per query
+  setup_target: false                # never mutate a non-isolated target unless true
+
+thresholds:
+  latency_pct: 20                    # p95 latency delta (%) that counts as a regression signal
+  buffer_read_pct: 50                # buffer-read delta (%) that counts as a signal
+  p_value: 0.05                      # significance level for Welch / Mann-Whitney
+  min_effect: 0.3                    # minimum |Cohen's d|
+  scan_change: critical              # severity for a worsening scan-strategy change: none|info|warning|critical
+  join_change: warning               # severity for a join-strategy change
+  max_seq_scan_rows: 1000            # above this, a Seq Scan is "large table" (warning)
+  row_estimate_error: 10             # q-error above this is a row-estimate mismatch
+  buffer_reads_warning: 1000         # per-node buffer reads above this raise high_buffer_reads
+  nested_loop_loops: 1000            # nested loops above this raise nested_loop_many_iterations
+  sort_spill_blocks: 1               # temp blocks above this raise sort_spills_to_disk
+  gate_fail_on: warning              # fallback gate policy: none|warning|critical
+  min_iterations_for_stats: 5        # fewer samples -> statistical tests skipped
+
+regression:
+  weights:                           # relative contribution to the 0-100 score
+    latency: 0.45
+    buffers: 0.25
+    plan: 0.20
+    estimates: 0.10
+  score_scale: 1.0                   # multiplier applied before clamping to 0..100
+  critical_score: 70                 # score at/above which severity becomes critical
+  warning_score: 35                  # score at/above which severity becomes warning
+
+code:
+  roots: ["."]                       # directories/files scanned by `planguard code`
+  languages: ["python"]
+  exclude: [".venv", "venv", "node_modules", ".git", "build", "dist", ".planguard"]
+
+isolation:
+  mode: scratch                      # scratch | docker | none
+  docker_image: postgres:16
+  database: postgres                 # maintenance DB used to CREATE/DROP scratch databases
+  keep: false                        # keep scratch DB / container after the run (debugging)
+  startup_timeout_s: 60              # Docker readiness wait
+
+ci:
+  baseline: main                     # default baseline ref for `planguard gate`
+  fail_on: warning                   # optional; overrides thresholds.gate_fail_on (none|warning|critical)
+  report: planguard-report.html
+  json_report: planguard-report.json
+  markdown_report: planguard-report.md
+```
+
+Unknown keys are rejected with a configuration error (exit code `2`), which
+catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
+
+---
+
+## Section notes
+
+### `database`
+
+- `adapter` selects the implementation registered in
+  `planguard.adapters`. PostgreSQL is the only adapter in this release.
+- `statement_timeout_ms` is applied to benchmark sessions as a safety cap.
+  Individual queries can override it per run via the `benchmarks.timeout_ms`
+  setting (used when measuring writes).
+- The database URL is excluded from `config_hash()`, so moving between
+  environments does not change baseline identity.
+
+### `benchmarks`
+
+- `queries` is a list of files, directories or glob patterns; each `.sql` file
+  is split into statements and parsed for directives (see below). Passing
+  `--queries` on the command line overrides this list.
+- `migrations_dir` is only applied inside an isolated database (`scratch` or
+  `docker`). Files are sorted by name; `migrations_pattern` filters the glob,
+  and `migrations_include` / `migrations_exclude` are `fnmatch` patterns on the
+  file name. `migrations_include` is applied first, then `migrations_exclude`.
+  Migration scripts are executed with the adapter's script runner, so they may
+  contain multiple statements, `CREATE EXTENSION`, etc.
+- `seed_script` is executed with the current Python interpreter, with the
+  project root as working directory. It receives `PLANGUARD_DATABASE_URL`
+  pointing at the isolated database and, when dataset scaling is active,
+  `PLANGUARD_DATASET_SIZE`. `PYTHONPATH` defaults to the project root.
+  A non-zero exit fails the run with exit code `6`.
+- `seed_sql` runs a `.sql` file through the adapter instead. If both are set,
+  `seed_script` wins.
+- With `dataset_sizes`, every size runs separately; before each subsequent
+  size the isolated database is reset (`DROP SCHEMA public CASCADE; CREATE
+  SCHEMA public;`), migrations are re-applied and the seed runs with that size.
+  Report file names get a `.ds<N>` suffix.
+- `parameter_sweep: false` measures only the first parameter combination of
+  each query (useful for quick local loops).
+- `setup_target` is the explicit opt-in for mutating a **non-isolated**
+  database: with `isolation.mode: none` (or `--no-isolation`) migrations and
+  seed are skipped unless this is `true`. Isolated runs ignore it because they
+  are always prepared.
+
+### `thresholds`
+
+| Key | Default | Effect |
+|---|---|---|
+| `latency_pct` | `20` | p95 delta that makes a query a candidate regression. Also drives severity: `>= latency_pct` → warning, `>= 2 × latency_pct` → critical (unless raised higher by other signals). |
+| `buffer_read_pct` | `50` | Buffer-read delta (shared reads, or derived from the current plan) that counts as a signal; requires at least 10 additional reads. |
+| `p_value` | `0.05` | Maximum p-value (smaller of Welch's t-test and Mann-Whitney U) for a finding to be statistically significant. |
+| `min_effect` | `0.3` | Minimum absolute Cohen's d for significance. |
+| `scan_change` | `critical` | Severity applied when a relation's scan strategy gets worse (e.g. Index Scan → Seq Scan, or index removed). `none` disables it. |
+| `join_change` | `warning` | Severity applied when a join strategy changes. |
+| `max_seq_scan_rows` | `1000` | Seq Scan row threshold for the `seq_scan_large_table` diagnostic. |
+| `row_estimate_error` | `10` | q-error threshold for `row_estimate_mismatch` diagnostics and the estimate component of the score. |
+| `buffer_reads_warning` | `1000` | Per-node buffer read threshold for `high_buffer_reads`. |
+| `nested_loop_loops` | `1000` | Loop-count threshold for `nested_loop_many_iterations`. |
+| `sort_spill_blocks` | `1` | Temp read/written block threshold for `sort_spills_to_disk`. |
+| `gate_fail_on` | `warning` | Gate failure policy when neither `--fail-on` nor `ci.fail_on` is set. |
+| `min_iterations_for_stats` | `5` | Minimum samples per side before Welch/Mann-Whitney/Cohen's d run. Below it, confidence is capped and the score alone decides severity. |
+
+### `regression`
+
+The regression score is a weighted sum of four normalised components:
+
+```
+raw = latency_weight·latency + buffers_weight·buffers + plan_weight·plan + estimates_weight·estimates
+score = clamp(raw × score_scale) × 100
+```
+
+- **latency** = `clamp(latency_delta_pct / (latency_pct × 2))`
+- **buffers** = `clamp(buffer_delta_pct / (buffer_read_pct × 2))`
+- **plan** = `1.0` worsening scan change, `0.6` join-strategy change, `0.4`
+  structural change, `0.2` other non-improving scan changes
+- **estimates** = `clamp(log10(after_q_error) / 3)` when the after q-error is
+  above `row_estimate_error` and more than 2× the before q-error
+
+`warning_score` and `critical_score` translate the score into severity; a
+higher severity from scan/join changes or a large latency delta is kept.
+`score_scale` is useful to make the score more or less sensitive without
+changing individual thresholds.
+
+### `code`
+
+Used by `planguard code extract` and `planguard code map`. `roots` may be
+directories or files relative to the project root; `exclude` directory names
+are skipped while walking. Only `python` is supported as a language in this
+release.
+
+### `isolation`
+
+| Mode | How the database is prepared | Requires | When to use |
+|---|---|---|---|
+| `scratch` | Creates `planguard_<random>` on the same server via the maintenance DB (`isolation.database`), applies migrations + seed, drops the DB afterwards (terminating sessions first). | `CREATEDB` privilege on the maintenance DB. | Default. Fast, local, works with a normal PostgreSQL install. |
+| `docker` | `docker run -d --rm` with `docker_image`, random host port, waits for readiness, removes the container afterwards. | Docker daemon and the image (pulled on first use). | Complete version isolation, no `CREATEDB` needed on your server. |
+| `none` | Uses the configured database as-is; migrations and seed are skipped unless `benchmarks.setup_target: true`. | — | Benchmarking a staging/replica database or a database you manage yourself. |
+
+`keep: true` leaves the scratch database or container in place after the run
+so you can inspect it; the name is printed in the run output. `--no-isolation`
+on a command forces `none` for that invocation. `PLANGUARD_DATABASE_URL` must
+point at a maintenance database (e.g. `postgres`) when using `scratch`, because
+PlanGuard creates the throw-away database on the same server.
+
+### `ci`
+
+- `baseline` is the default baseline label/id for `planguard gate`.
+- `fail_on` is optional. **Gate failure precedence: `--fail-on` CLI option →
+  `ci.fail_on` → `thresholds.gate_fail_on`.**
+- `report`, `json_report`, `markdown_report` name the files written by
+  `planguard gate` under `--report-dir` (or the project root). Gate writes all
+  three formats unless disabled with `--no-html`, `--no-json` or
+  `--no-markdown`.
+
+| `fail_on` | Exit code `10` when… |
+|---|---|
+| `none` | never (reports and verdict are still produced). |
+| `warning` | any finding classified `regression` or `error` has severity `warning` or `critical`. |
+| `critical` | any finding classified `regression` or `error` has severity `critical`. |
+
+---
+
+## Query files and directives
+
+A query file is one or more SQL statements separated by `;`. Comments
+immediately before a statement are parsed as directives:
+
+```sql
+-- name: order_history
+-- description: Recent orders for one customer
+-- params: customer_id=1,250,5000
+-- tag: critical=true
+-- tag: checkout
+SELECT o.id, o.status, o.total, o.created_at
+FROM orders o
+WHERE o.customer_id = :customer_id
+ORDER BY o.created_at DESC
+LIMIT 20;
+```
+
+| Directive | Meaning |
+|---|---|
+| `-- name: <name>` | Query name and id (unless a `qid` tag overrides the id). |
+| `-- description: <text>` | Free-text description shown in reports. |
+| `-- params: key=v1,v2,v3` | One parameter set per comma-separated value. Values are coerced: `true`/`false` → bool, `null`/`none` → NULL, integers, floats, quoted strings; otherwise text. |
+| `-- params-json: [...]` | Explicit JSON: a list of parameter objects (one per set), a single object (one set), or a scalar (stored as `{"value": ...}`). |
+| `-- param-set: a=1,b=x` | Repeatable. Each line is one complete parameter set (multiple keys). |
+| `-- param: a=1,b=x` | Repeatable. All lines together form **one** parameter set. |
+| `-- tag: key=value` | Free-form tag. |
+| `-- tag: name` | Tag with value `"true"`. |
+
+Directive names are case-insensitive; an optional `@` prefix is accepted
+(`-- @name: ...`). Lines are only treated as directives when they appear before
+the statement's SQL text.
+
+### Parameter sets
+
+- When a query has **one** parameter set, it is measured as `<name>` with id
+  `<name>`.
+- When a query has **multiple** parameter sets, PlanGuard measures each one
+  separately as `<name> #1`, `<name> #2`, … with ids `<id>#1`, `<id>#2`, …
+  Each variant gets its own baseline (baseline ids include the query id).
+- `benchmarks.parameter_sweep: false` measures only the first set.
+- `-- params: 1,250,5000` without `=` binds each value to `:value`; this is
+  rarely useful and `params-json` is clearer.
+
+### Placeholders
+
+Named placeholders use `:name` syntax and are converted to psycopg2
+`%(name)s` parameters only in SQL code — never inside string literals,
+comments, dollar-quoted bodies or `::` casts. Positional `%s` and `$1` styles
+can be written literally if the query needs no named parameters.
+
+`-- write-sql` for `planguard index test` is executed as raw SQL and does
+**not** translate `:name` placeholders; write literal values there.
+
+### Query id tags (`qid`)
+
+Add a comment tag anywhere in the SQL to give a query a stable identity that
+survives renames and links to application code:
+
+```sql
+/* planguard:qid=checkout_recent_orders */
+SELECT ...
+```
+
+- The qid becomes `Query.id` (and the query id used for baselines and
+  matching).
+- `planguard code extract` records the tag and `planguard code map` matches
+  benchmark queries by qid first, then by SQL fingerprint.
+- The tag is stripped before fingerprint normalisation, so adding or removing
+  a qid never changes the SQL fingerprint.
+- Characters allowed in a qid: letters, digits, `_`, `-`, `:`, `.`.
+
+### Fingerprints and matching
+
+SQL is normalised with `sqlglot`: comments are removed and every literal,
+named placeholder (`:name`), psycopg placeholder (`%(name)s`) and positional
+parameter (`%s`, `$1`) becomes an anonymous placeholder. The query
+fingerprint is the first 16 hex characters of the SHA-256 of that canonical
+form. Literal SQL, `:name`, `%(name)s`, `%s` and `$1` forms of the same
+statement therefore share one fingerprint, which is what lets
+`code map`, baseline matching by fingerprint and query comparisons line up.
+
+---
+
+## Baselines, labels and identity
+
+- A baseline is the successful measurement of one query variant: SQL,
+  parameters, latency samples, plan, buffers and metadata.
+- Baseline ids are content-addressed over `query_id`, `query_fingerprint`,
+  `plan_fingerprint`, `git_commit`, `environment`, `schema_version` and
+  `config_hash`. Saving the same baseline twice is idempotent.
+- Labels (`main`, `release-1.4`, …) live in a separate table and point at
+  baselines. `planguard benchmark --label main` binds the new baselines to
+  `main` and replaces previous bindings for that label; the old baselines stay
+  stored and remain addressable by id.
+- `planguard compare` / `gate --baseline <ref>` resolves `latest` (or omitted)
+  to the newest baseline per query id, a label to the newest baseline per
+  query id bound to that label, and a 16-hex-char id to that single baseline.
+- Export/import: `planguard baseline export --label main -o main.json` and
+  `planguard baseline import main.json --label main --replace-label` move
+  baselines between machines or CI runs. The file is a JSON array of baseline
+  objects (`{"baselines": [...]}` is also accepted).
+
+---
+
+## Configuration errors
+
+Invalid YAML, unknown keys, wrong types or missing config files exit with code
+`2`. `planguard doctor` checks the config, database connectivity, extensions
+and isolation prerequisites before you run a benchmark or gate.

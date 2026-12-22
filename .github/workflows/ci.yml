@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,api]"
+      - name: Lint (pyflakes)
+        run: python -m pyflakes src/planguard tests
+      - name: Unit tests
+        run: python -m pytest -q -m "not integration"
+
+  integration:
+    name: PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PLANGUARD_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,api]"
+      - name: Integration tests
+        run: python -m pytest -q -m integration tests/integration
+
+  demo:
+    name: Demo end-to-end (benchmark, healthy gate, regression gate)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PLANGUARD_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+      - name: Doctor
+        working-directory: demo
+        run: planguard doctor
+      - name: Capture baseline from the healthy schema
+        working-directory: demo
+        run: |
+          mkdir -p reports
+          planguard benchmark --label main --format md -o reports/baseline.md
+      - name: Healthy gate must pass
+        working-directory: demo
+        run: planguard gate --baseline main --fail-on critical
+      - name: Regression gate must fail with exit code 10
+        working-directory: demo
+        run: |
+          set +e
+          planguard gate --config planguard-regression.yml --baseline main --format json > reports/regression-gate-console.json
+          code=$?
+          set -e
+          echo "regression gate exit code: $code"
+          if [ "$code" -ne 10 ]; then
+            echo "Expected exit code 10 (RegressionDetected), got $code"
+            exit 1
+          fi
+      - name: Index recommendations (regression schema)
+        working-directory: demo
+        run: planguard index recommend --config planguard-regression.yml --no-hypopg --format json -o reports/index-recommendations.json
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-reports
+          path: demo/reports/
+          if-no-files-found: warn
