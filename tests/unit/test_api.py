@@ -78,7 +78,7 @@ def client(project):
 def test_health(client):
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "project": "api-test", "version": "0.1.0"}
+    assert response.json() == {"status": "ok", "project": "api-test", "version": "0.2.0"}
 
 
 def test_list_and_get_baseline(client, project):
@@ -171,3 +171,132 @@ def test_explain_without_database_url_returns_400(client):
 def test_validation_errors_return_422(client):
     assert client.post("/api/v1/explain", json={}).status_code == 422
     assert client.get("/api/v1/baselines", params={"limit": 0}).status_code == 422
+
+
+def _impact_project(tmp_path):
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "migrations" / "001_initial.sql").write_text(
+        "CREATE TABLE orders (id integer PRIMARY KEY, status text, created_at timestamptz);\n"
+        "CREATE INDEX idx_orders_status_created_at ON orders (status, created_at DESC);\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "migrations" / "002_regression.sql").write_text(
+        "DROP INDEX idx_orders_status_created_at;\n"
+        "CREATE INDEX idx_orders_status ON orders (status);\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "queries.sql").write_text(
+        "-- name: orders_by_status\n"
+        "SELECT id FROM orders WHERE status = 'paid' ORDER BY created_at DESC LIMIT 10;\n",
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "planguard.yml"
+    config_path.write_text(
+        "project: api-impact\n"
+        "database:\n"
+        "  adapter: postgres\n"
+        "metadata:\n"
+        "  path: .planguard/planguard.db\n"
+        "benchmarks:\n"
+        "  queries:\n"
+        "    - queries.sql\n"
+        "  migrations_dir: migrations\n"
+        "  dataset_sizes: []\n",
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def test_impact_and_verification_endpoints(tmp_path, monkeypatch):
+    monkeypatch.delenv("PLANGUARD_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    config_path = _impact_project(tmp_path)
+    client = TestClient(create_app(str(config_path)))
+
+    empty = client.get("/api/v1/impacts")
+    assert empty.status_code == 200
+    assert empty.json() == {"impacts": [], "stats": {"impacts": 0, "fix_candidates": 0, "verifications": 0}}
+    assert client.get("/api/v1/impacts/latest").status_code == 404
+    assert client.get("/api/v1/impacts/missing").status_code == 404
+    assert client.get("/api/v1/impacts/missing/candidates").status_code == 404
+    assert client.delete("/api/v1/impacts/missing").status_code == 404
+    assert client.get("/api/v1/verifications/missing").status_code == 404
+    assert client.get("/api/v1/verifications").json() == {"verifications": []}
+
+    analyzed = client.post(
+        "/api/v1/impact/analyze",
+        json={"migration_files": ["migrations/002_regression.sql"], "include_code": False},
+    )
+    assert analyzed.status_code == 200, analyzed.text
+    record = analyzed.json()
+    impact_id = record["id"]
+    assert record["project"] == "api-impact"
+    assert {c["operation"] for c in record["changes"]} == {"index_dropped", "index_added"}
+    assert [q["query_id"] for q in record["affected_queries"]] == ["orders_by_status"]
+    assert record["fix_candidates"]
+    candidate_id = record["fix_candidates"][0]["id"]
+
+    listed = client.get("/api/v1/impacts")
+    assert listed.status_code == 200
+    payload = listed.json()
+    assert [row["id"] for row in payload["impacts"]] == [impact_id]
+    assert payload["stats"]["impacts"] == 1
+    assert payload["stats"]["fix_candidates"] == len(record["fix_candidates"])
+    assert client.get("/api/v1/impacts", params={"schema_version": record["schema_version"]}).json()["impacts"]
+    assert client.get("/api/v1/impacts", params={"project": "other"}).json()["impacts"] == []
+    assert client.get("/api/v1/impacts", params={"limit": 0}).status_code == 422
+
+    latest = client.get("/api/v1/impacts/latest")
+    assert latest.status_code == 200 and latest.json()["id"] == impact_id
+    detail = client.get(f"/api/v1/impacts/{impact_id}")
+    assert detail.status_code == 200 and detail.json()["summary"] == record["summary"]
+    candidates = client.get(f"/api/v1/impacts/{impact_id}/candidates")
+    assert candidates.status_code == 200
+    assert [c["id"] for c in candidates.json()["candidates"]] == [candidate_id]
+
+    # Persist a verification directly through the store and read it back.
+    from planguard.models.impact import VerificationResult
+    from planguard.storage.sqlite_store import SQLiteStore
+
+    store = SQLiteStore(tmp_path / ".planguard" / "planguard.db")
+    store.save_verification(
+        VerificationResult(
+            id="verif-api",
+            project="api-impact",
+            impact_id=impact_id,
+            fix_candidate_id=candidate_id,
+            verdict="resolved",
+            resolved=True,
+            fix_title="Restore index",
+        )
+    )
+    store.close()
+
+    verifications = client.get("/api/v1/verifications")
+    assert verifications.status_code == 200
+    items = verifications.json()["verifications"]
+    assert [v["id"] for v in items] == ["verif-api"]
+    assert items[0]["resolved"] is True
+    assert client.get("/api/v1/verifications", params={"impact_id": "other"}).json()["verifications"] == []
+    assert client.get("/api/v1/verifications", params={"candidate_id": candidate_id}).json()["verifications"]
+    single = client.get("/api/v1/verifications/verif-api")
+    assert single.status_code == 200
+    assert single.json()["verdict"] == "resolved"
+    # Candidate status is reflected in the impact detail overlay.
+    assert client.get(f"/api/v1/impacts/{impact_id}").json()["fix_candidates"][0]["status"] == "verified_resolved"
+
+    # Non-persisting analysis does not add a record.
+    dry = client.post(
+        "/api/v1/impact/analyze",
+        json={"changed_files": ["README.md"], "include_code": False, "persist": False},
+    )
+    assert dry.status_code == 200
+    assert dry.json()["changes"] == []
+    assert len(client.get("/api/v1/impacts").json()["impacts"]) == 1
+
+    deleted = client.delete(f"/api/v1/impacts/{impact_id}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True, "id": impact_id}
+    assert client.get(f"/api/v1/impacts/{impact_id}").status_code == 404
+    assert client.get("/api/v1/impacts").json()["impacts"] == []
+    assert client.post("/api/v1/impact/analyze", json={"changed_files": "nope"}).status_code == 422

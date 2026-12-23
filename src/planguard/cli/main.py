@@ -9,6 +9,7 @@ import click
 from rich.markup import escape
 
 from planguard.cli.commands.baseline import baseline_group
+from planguard.cli.commands.check import check_cmd
 from planguard.cli.commands.code import code_group
 from planguard.cli.commands.core import (
     analyze_cmd,
@@ -20,8 +21,11 @@ from planguard.cli.commands.core import (
     report_cmd,
     version_cmd,
 )
+from planguard.cli.commands.impact import impact_group
 from planguard.cli.commands.index import index_group
+from planguard.cli.commands.scan import scan_cmd
 from planguard.cli.commands.serve import serve_cmd
+from planguard.cli.commands.verify import verify_cmd
 from planguard.cli.commands.workload import workload_group
 from planguard.cli.helpers import console
 from planguard.errors import PlanGuardError
@@ -59,6 +63,7 @@ def cli() -> None:
 
 
 cli.add_command(init_cmd)
+cli.add_command(scan_cmd)
 cli.add_command(analyze_cmd)
 cli.add_command(benchmark_cmd)
 cli.add_command(compare_cmd)
@@ -66,6 +71,9 @@ cli.add_command(baseline_group)
 cli.add_command(report_cmd)
 cli.add_command(index_group)
 cli.add_command(gate_cmd)
+cli.add_command(check_cmd)
+cli.add_command(impact_group)
+cli.add_command(verify_cmd)
 cli.add_command(workload_group)
 cli.add_command(code_group)
 cli.add_command(serve_cmd)

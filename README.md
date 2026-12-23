@@ -8,7 +8,7 @@ happened, recommends and tests indexes, and turns all of it into a CI/CD gate.
 Everything runs on your machine. There is no mandatory SaaS, no upload, and
 the only metadata store is a SQLite file in your project (`.planguard/planguard.db`).
 
-> **Project status:** `0.1.0` (alpha). Implementation and internal validation
+> **Project status:** `0.2.0` (alpha). Implementation and internal validation
 > are complete. Final end-to-end acceptance testing and production-readiness
 > sign-off are pending; see [docs/project-status.md](docs/project-status.md).
 
@@ -34,8 +34,39 @@ PlanGuard closes that loop:
 | **Explain** | Layered causality: plan-level → operator-level → statistical → code/commit attribution. |
 | **Optimise** | Index advisor with composite/GIN/join-key heuristics, HypoPG verification when installed, redundancy detection, and isolated `index test` for read benefit vs. write overhead. |
 | **Gate** | `planguard gate` runs the benchmark, compares against a baseline, writes HTML/JSON/Markdown reports and exits with a stable code for CI. |
+| **Discover** | `planguard scan` / `planguard init` inspect the project (frameworks, SQL files, embedded SQL, migrations, seeds, PostgreSQL URLs) without executing code or modifying databases. |
 | **Attribute** | Extracts SQL from Python source (raw SQL and common Django ORM patterns) and maps it to benchmark queries by `planguard:qid` tag or SQL fingerprint. |
+| **Impact** | `planguard impact` builds versioned schema catalogs from migrations, diffs them, attributes code/SQL/schema changes to affected queries, ranks re-benchmarking priority and proposes fix candidates. |
+| **Verify** | `planguard verify` measures a candidate fix before/after in isolation, compares both against the stored baseline and reports read benefit plus write/storage/concurrency trade-offs. |
+| **PR check** | `planguard check` benchmarks only changed/affected queries, compares against the target branch baseline, and publishes a GitHub Check run and idempotent PR comment (or a local summary). |
 | **Workload** | Profiles real traffic from `pg_stat_statements` and replays it with concurrency. |
+
+---
+
+## How PlanGuard compares
+
+PlanGuard overlaps with several established tools, and that overlap is real.
+The differentiation is the integrated pre-merge workflow, not branding:
+
+| Tool category | Examples | Overlap | Where PlanGuard differs |
+|---|---|---|---|
+| Plan visualisation / EXPLAIN analysis | pgMustard, explain.depesz, PEV2 | Read and explain a single PostgreSQL plan | PlanGuard stores baselines, scores regressions statistically and runs pre-merge in isolation. |
+| Production monitoring and index advice | pganalyze, PoWA, pg_stat_statements dashboards | Observe real production queries and recommend indexes | PlanGuard works on the change set before merge, attributes code/SQL/schema changes to queries and verifies candidate fixes counterfactually. |
+| SQL regression benchmarks | RegreSQL | Run SQL query suites and compare results/timings | PlanGuard adds plan-aware regression scoring, causality, parameter sweeps, baselines, CI gating and migration impact. |
+| Query drift / SQL linters | QueryDrift, Praxion, SQLFluff-style tools | Detect changed or risky SQL statically | PlanGuard measures real execution plans and ties changed migrations/code to affected queries with measured before/after evidence. |
+
+Technically defensible capabilities in 0.2.0:
+
+- **Change-to-query attribution** across versioned migration catalogs, changed SQL
+  files and application code, with source references and affected schema objects.
+- **Persistent, version-aware impact records** keyed by schema versions, git
+  commit, query fingerprints and changes, with prioritised re-benchmarking.
+- **Counterfactual fix verification** in isolation: does a candidate fix resolve
+  the regression, does it introduce new ones, and what does it cost in writes,
+  storage and concurrency?
+- **Evidence-backed explanations** using real `EXPLAIN (ANALYZE, BUFFERS)`
+  plans, statistics, operator changes and stored baselines.
+- **Local-first operation** with no mandatory cloud, account or telemetry.
 
 ---
 
@@ -74,23 +105,34 @@ as a library (`from planguard.analysis.regression import compare_run`).
 ## Quick start
 
 ```bash
-# 1. Create a configuration and an example query file in your project
+# 1. Inspect the project (read-only): frameworks, queries, migrations, seed, DB URL
 cd my-project
+planguard scan --check-db
+
+# 2. Generate a tailored planguard.yml and query file (auto-exports embedded SQL
+#    when no query files exist)
 planguard init --database-url postgresql://user:pass@localhost:5432/mydb
 
-# 2. Point PlanGuard at your database (or pass --db / set database.url)
-export PLANGUARD_DATABASE_URL=postgresql://user:pass@localhost:5432/mydb
-
-# 3. Describe migrations, seed data and queries in planguard.yml
-#    (see docs/configuration.md), then capture a baseline:
+# 3. Review the generated config and queries, then capture a baseline
+#    (isolated scratch database by default; see docs/configuration.md)
 planguard benchmark --label main
 
 # 4. Check connectivity, extensions and tooling
 planguard doctor
 
-# 5. Later: benchmark the current state and compare against the baseline
-planguard gate --baseline main
+# 5. Local/PR check: benchmark affected queries and compare with the baseline
+planguard check --baseline main
+
+# 6. Analyse the impact of a migration or code change and verify a fix candidate
+planguard impact analyze --migration migrations/002_regression.sql
+planguard impact candidates latest
+planguard verify --file migrations/003_fix.sql
 ```
+
+`planguard init` and `planguard scan` never execute application code or modify
+a database. `planguard check` and `planguard gate` exit `10` when regressions
+exceed the configured policy; `planguard verify` exits `10` when a fix is only
+partially resolved, not resolved or makes things worse.
 
 `planguard benchmark` runs inside an isolated database by default: with
 `isolation.mode: scratch` (default) it creates a throw-away database on the same
@@ -105,9 +147,14 @@ simulated regression migration and a fix, see the [demo](docs/demo.md):
 ```bash
 cd demo
 export PLANGUARD_DATABASE_URL=postgresql://postgres@localhost:5432/postgres
+planguard scan
 planguard benchmark --label main                 # healthy schema (migrations 001-003)
 planguard gate --baseline main                   # passes
 planguard gate --config planguard-regression.yml --baseline main   # fails, exit code 10
+planguard impact analyze --config planguard-regression.yml \
+  --migration migrations/002_regression.sql --no-code
+planguard verify --config planguard-regression.yml --file migrations/003_fix.sql
+planguard check --config planguard-regression.yml --all-queries --no-publish
 planguard index recommend --config planguard-regression.yml
 planguard code map
 ```
@@ -118,11 +165,15 @@ planguard code map
 
 | Command | Purpose |
 |---|---|
-| `planguard init` | Create `planguard.yml`, `.planguard/` and an example query file. |
+| `planguard init` | Inspect the project and generate `planguard.yml` plus queries (auto-exports embedded SQL, or an example file). |
+| `planguard scan` | Read-only project/PostgreSQL discovery: frameworks, query files, embedded SQL, migrations, seed data, DB URL candidates. |
 | `planguard analyze` | Capture plans, measure queries, diagnose plans + SQL patterns; optional `--index`. |
 | `planguard benchmark` | Benchmark queries and store the run + baselines (`--label main`). |
 | `planguard compare` | Benchmark (or load `--run`) and compare against a baseline. |
-| `planguard gate` | CI gate: benchmark → compare → write reports → exit non-zero on regression. |
+| `planguard gate` | CI gate: benchmark the full workload → compare → write reports → exit non-zero on regression. |
+| `planguard check` | PR/local check: change-impact analysis, changed-query selection, benchmark, compare, GitHub Check/PR comment or local summary. |
+| `planguard impact analyze\|list\|show\|candidates\|delete` | Persistent, version-aware change-impact analysis and fix candidates. |
+| `planguard verify` | Counterfactual fix verification: before/after measurement vs baseline plus write/storage/concurrency trade-offs. |
 | `planguard report` | Render HTML/JSON/Markdown/terminal reports from stored runs/comparisons. |
 | `planguard baseline list\|save\|show\|delete\|export\|import` | Manage labelled, content-addressed baselines. |
 | `planguard index recommend` | Missing-index recommendations, redundancy detection, optional HypoPG verification. |
@@ -149,7 +200,7 @@ with options and examples: [docs/cli.md](docs/cli.md).
 | `6` | Benchmark error |
 | `7` | Isolation error (scratch DB / Docker) |
 | `8` | Metadata store error |
-| `10` | **Performance gate failed** (`RegressionDetected`) |
+| `10` | **Performance gate/check/verify failed** (`RegressionDetected`) |
 | `130` | Interrupted |
 
 ---
@@ -198,6 +249,11 @@ ci:
   report: reports/planguard-report.html
   json_report: reports/planguard-report.json
   markdown_report: reports/planguard-report.md
+  provider: auto        # auto | github | local | none
+  check_name: PlanGuard
+  publish_check: true
+  publish_comment: true
+  changed_queries_only: true
 ```
 
 Query files use `--` directives:
@@ -221,9 +277,17 @@ Full reference: [docs/configuration.md](docs/configuration.md).
 ## CI/CD in 30 seconds
 
 The repository ships a composite action (`action.yml`) and a reusable workflow
-(`.github/workflows/planguard-gate.yml`). A typical GitHub Actions job:
+(`.github/workflows/planguard-gate.yml`). Both default to `mode: check`:
+changed-query selection from the impact engine, baseline comparison, HTML/JSON/
+Markdown reports, a GitHub Check run and an idempotent PR summary comment. Use
+`mode: gate` for the legacy full-workload gate. A typical GitHub Actions job:
 
 ```yaml
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
 jobs:
   performance:
     runs-on: ubuntu-latest
@@ -239,6 +303,8 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history so changed-query selection can find the base branch
       - name: Check out PlanGuard (until it is published on PyPI)
         uses: actions/checkout@v4
         with:
@@ -247,6 +313,7 @@ jobs:
           path: .planguard-action
       - uses: ./.planguard-action
         with:
+          mode: check
           config: planguard.yml
           baseline: main
           baseline-file: .planguard-baselines/main.json
@@ -259,11 +326,13 @@ jobs:
           path: reports/
 ```
 
-The composite action (`action.yml`) installs PlanGuard from its own checkout,
-optionally imports `baseline-file`, runs `planguard gate` and exits with its
-exit code. `planguard gate` exits `10` when regressions exceed the configured
-policy, so the job fails without any extra scripting. GitLab CI and baseline-persistence
-patterns are covered in [docs/ci-cd.md](docs/ci-cd.md).
+The composite action installs PlanGuard from its own checkout, optionally
+imports `baseline-file`, runs `planguard check` (or `gate`), and exits with its
+exit code. Both exit `10` when regressions exceed the configured policy, so the
+job fails without extra scripting. `planguard check` never uploads source code
+or SQL: only the summary/check metadata is sent to the GitHub API using the
+workflow token. GitLab CI, local simulation and baseline-persistence patterns
+are covered in [docs/ci-cd.md](docs/ci-cd.md).
 
 ---
 
@@ -278,7 +347,7 @@ patterns are covered in [docs/ci-cd.md](docs/ci-cd.md).
 | [docs/demo.md](docs/demo.md) | End-to-end walkthrough of the demo e-commerce project. |
 | [docs/development.md](docs/development.md) | Local setup, unit and integration tests, PostgreSQL test cluster, linting, project layout. |
 | [docs/project-status.md](docs/project-status.md) | Implemented-vs-deferred feature inventory, known limitations, technical debt, and the testing-phase handoff checklist. |
-| [ROADMAP.md](ROADMAP.md) | Direction: workload intelligence, write-cost-aware indexing, code-to-query attribution, causality, database adapters. |
+| [ROADMAP.md](ROADMAP.md) | Direction: CI providers, workload intelligence, write-cost-aware indexing, deeper causality, database adapters. |
 | [CHANGELOG.md](CHANGELOG.md) | Release history. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow, coding standards, commit expectations. |
 

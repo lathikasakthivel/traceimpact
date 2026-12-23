@@ -1,14 +1,22 @@
 name: PlanGuard Performance Gate
 description: >
   Install PlanGuard from this action's source tree, optionally import a
-  baseline export, run the performance gate against PostgreSQL and fail the
-  job when regressions exceed the configured policy.
+  baseline export, run the PR-aware performance check (changed-query selection,
+  change-impact analysis, GitHub Checks / PR summary) or the full-workload
+  gate against PostgreSQL, and fail the job when regressions exceed policy.
 author: PlanGuard Contributors
 branding:
   icon: shield
   color: blue
 
 inputs:
+  mode:
+    description: >
+      "check" (default) runs `planguard check`: changed-query selection,
+      schema/code impact analysis and PR reporting. "gate" runs the legacy
+      full-workload `planguard gate`.
+    required: false
+    default: check
   config:
     description: Path to planguard.yml (relative to the job's working directory).
     required: false
@@ -18,7 +26,7 @@ inputs:
     required: false
     default: ""
   baseline-file:
-    description: Optional baseline JSON export to import before running the gate.
+    description: Optional baseline JSON export to import before running the check.
     required: false
     default: ""
   fail-on:
@@ -33,12 +41,26 @@ inputs:
     description: Directory for generated reports. Defaults to the project root.
     required: false
     default: ""
+  publish:
+    description: >
+      In check mode, publish the GitHub Check run and PR summary comment when a
+      token is available (requires checks: write and pull-requests: write).
+    required: false
+    default: "true"
+  base-ref:
+    description: Base git ref for change detection. Defaults to the PR base branch.
+    required: false
+    default: ""
+  all-queries:
+    description: In check mode, benchmark all configured queries instead of changed-query selection.
+    required: false
+    default: "false"
   python-version:
     description: Python version used to run PlanGuard.
     required: false
     default: "3.12"
   extra-args:
-    description: Additional arguments appended to `planguard gate`.
+    description: Additional arguments appended to the PlanGuard command.
     required: false
     default: ""
 
@@ -70,14 +92,19 @@ runs:
         fi
         planguard baseline import "$PLANGUARD_BASELINE_FILE" "${args[@]}"
 
-    - name: Run PlanGuard gate
+    - name: Run PlanGuard
       shell: bash
       env:
+        GITHUB_TOKEN: ${{ github.token }}
+        PLANGUARD_MODE: ${{ inputs.mode }}
         PLANGUARD_CONFIG: ${{ inputs.config }}
         PLANGUARD_BASELINE: ${{ inputs.baseline }}
         PLANGUARD_FAIL_ON: ${{ inputs.fail-on }}
         PLANGUARD_DB_URL: ${{ inputs.database-url }}
         PLANGUARD_REPORT_DIR: ${{ inputs.report-dir }}
+        PLANGUARD_PUBLISH: ${{ inputs.publish }}
+        PLANGUARD_BASE_REF: ${{ inputs.base-ref }}
+        PLANGUARD_ALL_QUERIES: ${{ inputs.all-queries }}
         PLANGUARD_EXTRA_ARGS: ${{ inputs.extra-args }}
       run: |
         args=(--config "$PLANGUARD_CONFIG")
@@ -93,5 +120,19 @@ runs:
         if [ -n "$PLANGUARD_REPORT_DIR" ]; then
           args+=(--report-dir "$PLANGUARD_REPORT_DIR")
         fi
-        # shellcheck disable=SC2086
-        planguard gate "${args[@]}" $PLANGUARD_EXTRA_ARGS
+        if [ "$PLANGUARD_MODE" = "gate" ]; then
+          # shellcheck disable=SC2086
+          planguard gate "${args[@]}" $PLANGUARD_EXTRA_ARGS
+        else
+          if [ "$PLANGUARD_PUBLISH" = "false" ]; then
+            args+=(--no-publish)
+          fi
+          if [ -n "$PLANGUARD_BASE_REF" ]; then
+            args+=(--base "$PLANGUARD_BASE_REF")
+          fi
+          if [ "$PLANGUARD_ALL_QUERIES" = "true" ]; then
+            args+=(--all-queries)
+          fi
+          # shellcheck disable=SC2086
+          planguard check "${args[@]}" $PLANGUARD_EXTRA_ARGS
+        fi

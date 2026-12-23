@@ -7,8 +7,10 @@ what links application code, query files, execution plans and baselines.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -452,10 +454,23 @@ def extract_comment_qid(sql: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+@contextlib.contextmanager
+def quiet_sqlglot():
+    """Temporarily silence sqlglot's fallback warnings for unsupported DDL."""
+    logger = logging.getLogger("sqlglot")
+    previous = logger.disabled
+    logger.disabled = True
+    try:
+        yield
+    finally:
+        logger.disabled = previous
+
+
 def parse_sql(sql: str, dialect: str = DEFAULT_DIALECT) -> Optional[exp.Expression]:
     """Parse a single SQL statement, returning ``None`` on failure."""
     try:
-        return sqlglot.parse_one(sql, read=dialect)
+        with quiet_sqlglot():
+            return sqlglot.parse_one(sql, read=dialect)
     except Exception:
         return None
 
@@ -463,6 +478,7 @@ def parse_sql(sql: str, dialect: str = DEFAULT_DIALECT) -> Optional[exp.Expressi
 def validate_sql(sql: str, dialect: str = DEFAULT_DIALECT) -> None:
     """Raise :class:`SqlParseError` if the SQL cannot be parsed."""
     try:
-        sqlglot.parse_one(sql, read=dialect)
+        with quiet_sqlglot():
+            sqlglot.parse_one(sql, read=dialect)
     except Exception as exc:
         raise SqlParseError(f"Could not parse SQL: {exc}") from exc

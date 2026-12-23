@@ -1,19 +1,63 @@
 # CI/CD integration
 
 PlanGuard is built to fail a pipeline when a query gets slower and to explain
-why. The core primitive is `planguard gate`:
+why. There are two CI entry points:
 
 ```
+planguard check --config planguard.yml --baseline main
+  1. detect the PR/base branch and the changed files (git diff + untracked)
+  2. analyse schema/SQL/code impact to select only affected queries
+  3. benchmark those queries (isolated scratch database by default)
+  4. compare against the target-branch baseline
+  5. write HTML / JSON / Markdown reports, publish a GitHub Check run and an
+     idempotent PR summary comment (or print the summary locally)
+  6. exit 0 when the policy passes (or nothing is affected), exit 10 on regression
+
 planguard gate --config planguard.yml --baseline main
-  1. benchmark the current schema (isolated scratch database by default)
+  1. benchmark the full configured workload
   2. compare against the stored baseline
   3. write HTML / JSON / Markdown reports
   4. exit 0 when the policy passes, exit 10 when regressions exceed it
 ```
 
-Everything below is a thin wrapper around that command. There is no hosted
-service, no account and no upload: the pipeline runs PlanGuard locally on the
-CI runner.
+`check` is the default mode of the GitHub action and reusable workflow; `gate`
+remains available for full-workload gating. Everything below is a thin wrapper
+around these commands. There is no hosted service, no account and no code
+upload: the pipeline runs PlanGuard locally on the CI runner, and only the
+Check/comment metadata is sent to the GitHub API when a token is available.
+
+---
+
+## PR-aware check
+
+`planguard check` combines the existing benchmark/compare/regression engine
+with the change-impact engine:
+
+| Step | What happens |
+|---|---|
+| **Context** | Detects GitHub Actions/PR context (`GITHUB_*`, event payload, token), or runs in `local` mode. `--base`/`PLANGUARD_BASE_REF` overrides the base ref; `ci.provider` can force `github`, `local` or `none`. |
+| **Change selection** | Changed files are taken from the merge-base with the base ref plus uncommitted/untracked files. Migrations are diffed as versioned schema catalogs; changed SQL files and changed Python application code are attributed to queries. Only affected queries are benchmarked. |
+| **No changes** | If no changed files are detected (clean checkout) or `--all-queries` / `--no-impact` / `ci.changed_queries_only: false` is set, the full workload is benchmarked. If changes exist but none affect configured queries, nothing is benchmarked and the check passes (`0`). |
+| **Baseline** | `--baseline` or `ci.baseline` resolves against the store; baselines are filtered to the selected queries so unrelated baselines do not appear as `missing`. If no baseline matches, the check exits `8` with a hint to capture one on the base branch. |
+| **Impact record** | The impact analysis is persisted in the metadata store (unless there is nothing to report in all-queries mode) and its id appears in the JSON summary. |
+| **Reporting** | HTML/JSON/Markdown reports are written before the exit code is raised. In GitHub, a Check run (`ci.check_name`) is created/updated and one PR comment is created or updated in place using the marker `<!-- planguard:summary -->`. |
+| **Exit** | Same stable codes as `gate`: `0` pass/nothing affected, `10` regressions exceed `fail_on`, `2/3/6/7/8` for configuration/connection/benchmark/isolation/storage errors. |
+
+The provider layer lives in `src/planguard/ci/` (`context.py`, `provider.py`,
+`github.py`, `summary.py`) and is provider-neutral. GitHub is implemented today
+with stdlib `urllib` (no extra dependency); future GitLab or other providers
+can implement the same `publish_check` / `publish_comment` interface.
+
+Local simulation of a PR (useful before pushing):
+
+```bash
+PLANGUARD_BASE_REF=main PLANGUARD_PR_NUMBER=42 \
+  planguard check --config planguard.yml --format json --no-publish -o check.json
+```
+
+`--format json` includes `context`, `selection` (mode, changed files,
+migration/SQL files, affected query ids, reasons, notes), `impact_id`, `pairs`
+(run + full comparison), `reports`, `published` and the Markdown `summary`.
 
 ---
 
@@ -21,7 +65,7 @@ CI runner.
 
 | Code | Meaning | Typical CI handling |
 |---:|---|---|
-| `0` | Gate passed (verdict `pass` or `warn` below the failure policy) | Green build. |
+| `0` | Gate/check passed (verdict `pass` or `warn` below the failure policy; or no affected queries) | Green build. |
 | `10` | Regression detected — findings exceeded the `fail_on` policy | Red build; inspect the report artifact. |
 | `2` | Configuration error | Fix `planguard.yml` / inputs. |
 | `3` | Database connection error | Check the service container / `database-url`. |
@@ -38,8 +82,8 @@ non-zero as "PlanGuard could not complete the check".
 
 ## Failure policy
 
-`planguard gate` fails when a finding is classified `regression` or `error`
-and its severity is at or above the policy level:
+`planguard gate` and `planguard check` fail when a finding is classified
+`regression` or `error` and its severity is at or above the policy level:
 
 | `fail_on` | Fails on |
 |---|---|
@@ -121,8 +165,8 @@ Two integrations ship in this repository:
 
 | File | Type | Use when |
 |---|---|---|
-| `action.yml` (repository root) | Composite action | Your workflow already starts PostgreSQL (service container, docker-compose, external DB) and you want PlanGuard as one step. |
-| `.github/workflows/planguard-gate.yml` | Reusable workflow (`workflow_call`) | You want a complete job: PostgreSQL service container + install + baseline import + gate + job summary + artifact upload. |
+| `action.yml` (repository root) | Composite action | Your workflow already starts PostgreSQL (service container, docker-compose, external DB) and you want PlanGuard as one step. Defaults to `check` mode. |
+| `.github/workflows/planguard-gate.yml` | Reusable workflow (`workflow_call`) | You want a complete job: PostgreSQL service container + install + baseline import + PR-aware `check` (or `gate`) + job summary + artifact upload. |
 
 ### Composite action
 
@@ -130,6 +174,11 @@ Two integrations ship in this repository:
 name: Performance
 
 on: [pull_request]
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
 
 jobs:
   gate:
@@ -149,6 +198,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history so changed-query selection can find the base branch
 
       # Until PlanGuard is published on PyPI, check out this repository next to
       # your project so the composite action can install itself from source.
@@ -161,6 +212,7 @@ jobs:
 
       - uses: ./.planguard-action
         with:
+          mode: check
           config: planguard.yml
           baseline: main
           baseline-file: .planguard-baselines/main.json
@@ -183,18 +235,24 @@ a subdirectory such as `.github/actions/planguard`.
 
 | Input | Default | Description |
 |---|---|---|
+| `mode` | `check` | `check` runs `planguard check` (changed-query selection, impact analysis, GitHub Check/PR comment); `gate` runs the legacy full-workload `planguard gate`. |
 | `config` | `planguard.yml` | Path to the config file, relative to the job's working directory. |
 | `baseline` | `""` | Baseline label or id. Empty uses `ci.baseline` from the config. Also used as the import label when `baseline-file` is set. |
-| `baseline-file` | `""` | Optional JSON export (`planguard baseline export`). Imported before the gate with `--label <baseline> --replace-label` (or unlabelled when `baseline` is empty). |
+| `baseline-file` | `""` | Optional JSON export (`planguard baseline export`). Imported before the run with `--label <baseline> --replace-label` (or unlabelled when `baseline` is empty). |
 | `fail-on` | `""` | `none`, `warning` or `critical`. Empty falls back to `ci.fail_on`, then `thresholds.gate_fail_on`. |
 | `database-url` | `""` | Passed as `--db`. Empty uses `database.url` / `PLANGUARD_DATABASE_URL`. |
 | `report-dir` | `""` | Passed as `--report-dir`. Empty writes reports under the project root. |
+| `publish` | `true` | In `check` mode, publish the Check run and PR comment when a token is available (`--no-publish` when false). |
+| `base-ref` | `""` | Base git ref for change detection; empty uses the PR base branch. |
+| `all-queries` | `false` | In `check` mode, benchmark all configured queries instead of changed-query selection. |
 | `python-version` | `3.12` | Python used by `actions/setup-python`. |
-| `extra-args` | `""` | Extra arguments appended to `planguard gate` (e.g. `--no-isolation`). |
+| `extra-args` | `""` | Extra arguments appended to the PlanGuard command (e.g. `--no-isolation`). |
 
 The step fails with PlanGuard's exit code (typically `10` for a regression),
 so `if: always()` on the artifact upload is what makes reports available for
-failed gates.
+failed runs. The action passes `GITHUB_TOKEN` from `${{ github.token }}` so
+`check` can publish the Check run and PR comment when the workflow grants
+`checks: write` and `pull-requests: write`.
 
 ### Reusable workflow
 
@@ -203,10 +261,16 @@ name: Performance
 
 on: [pull_request]
 
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
 jobs:
   performance:
     uses: <owner>/planguard/.github/workflows/planguard-gate.yml@main
     with:
+      mode: check
       config: planguard.yml
       baseline: main
       baseline-file: .planguard-baselines/main.json
@@ -215,14 +279,17 @@ jobs:
       report-dir: reports
 ```
 
-The reusable workflow starts a `postgres:16` service container, installs
-PlanGuard (`install-spec` can be a PyPI name, a git URL, or a path), imports
-`baseline-file` when given, runs `planguard gate`, publishes the Markdown
-report to the job summary (`$GITHUB_STEP_SUMMARY`) and uploads the report
-directory as an artifact (`if: always()`).
+The reusable workflow checks out with `fetch-depth: 0`, starts a `postgres:16`
+service container, installs PlanGuard (`install-spec` can be a PyPI name, a git
+URL, or a path), imports `baseline-file` when given, runs `planguard check`
+(default) or `gate`, publishes the Markdown report to the job summary
+(`$GITHUB_STEP_SUMMARY`) and uploads the report directory as an artifact
+(`if: always()`). The `check` mode additionally publishes the GitHub Check run
+and PR comment using the workflow token.
 
 | Input | Default | Description |
 |---|---|---|
+| `mode` | `check` | `check` (PR-aware) or `gate` (full workload). |
 | `config` | `planguard.yml` | Config path relative to `working-directory`. |
 | `baseline` | `""` | Baseline label/id; empty uses `ci.baseline`. Also the import label. |
 | `baseline-file` | `""` | Optional baseline JSON export to import first. |
@@ -233,7 +300,11 @@ directory as an artifact (`if: always()`).
 | `postgres-image` | `postgres:16` | Service container image. |
 | `working-directory` | `.` | Directory containing the config file. |
 | `report-dir` | `reports` | Report output directory (passed as `--report-dir`). |
-| `extra-args` | `""` | Extra arguments for `planguard gate`. |
+| `publish` | `true` | In `check` mode, publish the Check run and PR comment. |
+| `base-ref` | `""` | Base git ref for change detection; empty uses the PR base branch. |
+| `all-queries` | `false` | In `check` mode, benchmark all configured queries. |
+| `fetch-depth` | `0` | Checkout depth; `0` fetches full history for changed-query selection. |
+| `extra-args` | `""` | Extra arguments for the PlanGuard command. |
 | `artifact-name` | `planguard-reports` | Name of the uploaded artifact. |
 
 **Isolation inside the service container.** The default
@@ -263,7 +334,11 @@ requests:
 
 GitLab's `services:` feature gives the job a PostgreSQL container reachable at
 the service alias. Install PlanGuard from a checkout or a git URL and run the
-same gate.
+same `check` (PR-aware) or `gate` (full workload) command. `planguard check`
+works without a GitHub token in `local` provider mode: it selects changed
+queries using git, prints the Markdown summary and writes reports as artifacts.
+GitLab merge-request publishing is not implemented yet; use the report artifact
+or a job-summary bridge until a GitLab provider is added to `planguard/ci/`.
 
 ```yaml
 stages:
@@ -295,7 +370,8 @@ performance:
       if [ -f .planguard-baselines/main.json ]; then
         planguard baseline import .planguard-baselines/main.json --label main --replace-label
       fi
-    - planguard gate --baseline main --report-dir reports
+    # PR-aware check: PLANGUARD_BASE_REF tells PlanGuard which ref to diff against.
+    - planguard check --baseline main --base "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-main}" --report-dir reports --no-publish
   artifacts:
     when: always
     paths:
@@ -311,7 +387,11 @@ Notes:
 - Without a committed baseline file, run `planguard benchmark --label main`
   first on the default branch (or in an earlier job) and persist
   `.planguard/` via `cache:` or artifacts.
-- To keep the gate non-blocking while you tune thresholds, pass
+- GitLab merge-request checkouts are often shallow. Fetch the target branch
+  (`git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"`) or set
+  `GIT_DEPTH` so `--base` resolves locally; if it does not, `check` falls back
+  to the full workload and says so in the selection notes.
+- To keep the check non-blocking while you tune thresholds, pass
   `--fail-on none` or set `allow_failure: true`; the report still records the
   verdict.
 
@@ -327,9 +407,9 @@ python -m pip install "planguard @ git+https://github.com/<owner>/planguard@main
 # Optional: restore baselines exported from main
 planguard baseline import baselines/main.json --label main --replace-label
 
-# Run the gate against a disposable PostgreSQL
+# Run the PR-aware check (or `gate` for the full workload) against a disposable PostgreSQL
 export PLANGUARD_DATABASE_URL="postgresql://postgres:postgres@db-host:5432/postgres"
-planguard gate --config planguard.yml --baseline main --report-dir reports
+planguard check --config planguard.yml --baseline main --base origin/main --report-dir reports --no-publish
 ```
 
 Use a disposable PostgreSQL instance (container, service, or scratch server)
@@ -341,8 +421,8 @@ non-zero is an infrastructure or configuration error.
 
 ## Reports and job summaries
 
-`planguard gate` writes three files into the report root (the project root by
-default, or `--report-dir`):
+`planguard gate` and `planguard check` write three files into the report root
+(the project root by default, or `--report-dir`):
 
 | File | Config key | Contents |
 |---|---|---|
@@ -354,7 +434,12 @@ With multiple `dataset_sizes`, files are suffixed with `.ds<size>` (e.g.
 `planguard-report.ds1000.md`). The files are written even when the gate fails
 (exit `10`), because the exit happens after reporting.
 
-For GitHub Actions, append the Markdown report to the job summary:
+`planguard check` already publishes an idempotent PR summary comment (with
+marker `<!-- planguard:summary -->`) and a Check run through the GitHub API
+when `GITHUB_TOKEN` and the workflow permissions are available, so no extra
+comment action is required for the default `check` mode. For `gate` runs, or
+if you prefer the existing actions, append the Markdown report to the job
+summary:
 
 ```yaml
 - name: Publish summary
@@ -365,12 +450,13 @@ For GitHub Actions, append the Markdown report to the job summary:
     fi
 ```
 
-To post a pull-request comment with the Markdown report, use your preferred
-comment action (`gh pr comment`, `peter-evans/create-or-update-comment`,
-`marocchino/sticky-pull-request-comment`, …) with
-`reports/planguard-report.md` as the body. For a short console summary
+To post a pull-request comment from `gate` reports with the Markdown file, use
+your preferred comment action (`gh pr comment`,
+`peter-evans/create-or-update-comment`,
+`marocchino/sticky-pull-request-comment`, …). For a short console summary
 suitable for logs, `planguard gate --format json` prints the report JSON to
-stdout; the terminal format prints a rich verdict table.
+stdout; `planguard check --format json` prints the check summary (selection,
+impact id, comparison pairs, publish results, Markdown summary).
 
 ### What is in the report
 
@@ -400,6 +486,14 @@ stdout; the terminal format prints a rich verdict table.
   a dedicated job/commit on the main branch when a regression is intentional
   (`--update-baseline` on a passing gate does this automatically for the
   metadata store; export afterwards).
+- **Use `planguard check` as the default PR job.** It benchmarks only queries
+  affected by the change set, so PRs that do not touch SQL/migrations stay
+  fast; `mode: gate` remains available for full-workload gates.
+- **Use `planguard impact` / `planguard verify` on risky migrations.** Run
+  `impact analyze` locally or in the PR job to see affected queries and fix
+  candidates, then `verify --candidate <id>` (or `--file migrations/fix.sql`)
+  in isolation to measure whether the fix resolves the regression and what it
+  costs in writes/storage/concurrency before merging.
 - **Keep the report artifact.** HTML and JSON reports make it possible to see
   which operator changed, the row-estimate error and the score without
   re-running anything.
@@ -411,12 +505,22 @@ stdout; the terminal format prints a rich verdict table.
 
 ## Security and secrets
 
-- PlanGuard never uploads anything; reports stay in the runner's workspace.
+- PlanGuard never uploads source code, SQL or reports by itself; reports stay
+  in the runner's workspace. In `check` mode with the GitHub provider, only
+  the Check run and PR summary (counts, query names, metrics and report
+  references) are sent to the GitHub API using the workflow token.
 - Database URLs can contain passwords. Prefer the CI secret store and
   `PLANGUARD_DATABASE_URL` or the action's `database-url` input over committing
   a URL to `planguard.yml`. `${VAR:-default}` expansion in the config lets you
-  keep a safe local default while CI injects the real URL.
-- `planguard doctor` masks the password when printing the connection target.
+  keep a safe local default while CI injects the real URL. A project `.env` is
+  read for local convenience but never overrides existing environment
+  variables.
+- `planguard doctor` and `planguard scan` mask the password when printing
+  connection targets/candidates; `planguard check` never serializes the token
+  into its JSON context.
 - The metadata store is a local SQLite file; no server or daemon is needed.
 - The optional REST API (`planguard serve`) has no authentication and binds to
   `127.0.0.1`; do not expose it on a public interface.
+- GitHub publishing needs `checks: write` and `pull-requests: write`; the
+  reusable workflow declares those permissions. Use `--no-publish` (or
+  `publish: false`) on forks/untrusted PRs where tokens are read-only.

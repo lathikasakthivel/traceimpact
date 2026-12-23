@@ -26,6 +26,50 @@ CONFIG_FILENAMES = ("planguard.yml", "planguard.yaml", ".planguard.yml", ".plang
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
+def parse_dotenv_text(text: str) -> dict[str, str]:
+    """Parse a minimal ``.env`` file (KEY=VALUE, optional ``export``/quotes)."""
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        else:
+            # Strip an unquoted trailing comment (KEY=value # comment).
+            value = re.sub(r"\s+#.*$", "", value).strip()
+        values[key] = value
+    return values
+
+
+def load_dotenv(directory: Optional[str | Path] = None, *, override: bool = False) -> dict[str, str]:
+    """Load ``.env`` from ``directory`` into ``os.environ`` without overriding.
+
+    This makes ``${DATABASE_URL}`` in ``planguard.yml`` work for local
+    development without extra tooling. Real environment variables always win
+    unless ``override`` is true.
+    """
+    base = Path(directory) if directory else Path.cwd()
+    dotenv = base / ".env"
+    if not dotenv.is_file():
+        return {}
+    try:
+        parsed = parse_dotenv_text(dotenv.read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+    for key, value in parsed.items():
+        if override or key not in os.environ:
+            os.environ[key] = value
+    return parsed
+
+
 def expand_env(value: Any) -> Any:
     """Recursively expand ``${VAR}`` / ``${VAR:-default}`` in config values."""
     if isinstance(value, str):
@@ -151,6 +195,15 @@ class CiConfig(BaseModel):
     report: str = "planguard-report.html"
     json_report: str = "planguard-report.json"
     markdown_report: str = "planguard-report.md"
+    # PR intelligence provider: auto | github | local | none.
+    provider: str = "auto"
+    # GitHub check run name shown on the commit/PR.
+    check_name: str = "PlanGuard"
+    publish_check: bool = True
+    publish_comment: bool = True
+    # `planguard check` benchmarks only queries affected by changed files when
+    # true; set to false to always benchmark the full configured workload.
+    changed_queries_only: bool = True
 
 
 class Config(BaseModel):
@@ -220,6 +273,7 @@ def load_config(path: Optional[str | Path] = None, *, required: bool = False) ->
         config_path = find_config_file()
 
     if config_path is None:
+        load_dotenv(Path.cwd())
         if required:
             raise ConfigurationError(
                 "No planguard.yml found.",
@@ -229,6 +283,9 @@ def load_config(path: Optional[str | Path] = None, *, required: bool = False) ->
         config.project_root = str(Path.cwd())
         return config
 
+    # Local development convenience: pick up a project .env before expanding
+    # ${VAR} references. Existing process environment variables take priority.
+    load_dotenv(config_path.resolve().parent)
     try:
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
@@ -310,4 +367,10 @@ ci:
   report: planguard-report.html
   json_report: planguard-report.json
   markdown_report: planguard-report.md
+  # PR intelligence: auto | github | local | none
+  provider: auto
+  check_name: PlanGuard
+  publish_check: true
+  publish_comment: true
+  changed_queries_only: true
 """

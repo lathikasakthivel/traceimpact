@@ -21,7 +21,13 @@ class GitInfo:
     commit_message: Optional[str] = None
 
 
-def _run_git(args: list[str], cwd: Optional[str | Path] = None, timeout: float = 10.0) -> Optional[str]:
+def _run_git(
+    args: list[str],
+    cwd: Optional[str | Path] = None,
+    timeout: float = 10.0,
+    *,
+    strip: bool = True,
+) -> Optional[str]:
     try:
         result = subprocess.run(
             ["git", *args],
@@ -35,7 +41,7 @@ def _run_git(args: list[str], cwd: Optional[str | Path] = None, timeout: float =
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.strip()
+    return result.stdout.strip() if strip else result.stdout
 
 
 def is_git_repo(cwd: Optional[str | Path] = None) -> bool:
@@ -68,7 +74,10 @@ def changed_files(
     if diff:
         files.extend(line.strip() for line in diff.splitlines() if line.strip())
     if include_working_tree:
-        status = _run_git(["status", "--porcelain"], cwd)
+        # Keep the raw output: ``str.strip()`` would remove the leading space
+        # from the first porcelain line (`` M path`` -> ``M path``) and corrupt
+        # its path slice.
+        status = _run_git(["status", "--porcelain"], cwd, strip=False)
         if status:
             for line in status.splitlines():
                 if len(line) > 3:
@@ -96,12 +105,76 @@ def diff_text_between(base: str, head: str, paths: Optional[list[str]] = None, c
     return _run_git(args, cwd) or ""
 
 
+def diff_text_from_ref(base: str, paths: Optional[list[str]] = None, cwd: Optional[str | Path] = None) -> str:
+    """Diff ``base`` against the working tree (includes committed + uncommitted changes)."""
+    args = ["diff", base]
+    if paths:
+        args.extend(["--", *paths])
+    return _run_git(args, cwd) or ""
+
+
+def changed_files_from_ref(base: str, paths: Optional[list[str]] = None, cwd: Optional[str | Path] = None) -> list[str]:
+    """Files changed between ``base`` and the working tree (committed + uncommitted)."""
+    args = ["diff", "--name-only", base]
+    if paths:
+        args.extend(["--", *paths])
+    output = _run_git(args, cwd) or ""
+    files = [line.strip() for line in output.splitlines() if line.strip()]
+    # Include untracked files so new queries/migrations are not missed.
+    untracked = _run_git(["ls-files", "--others", "--exclude-standard"], cwd) or ""
+    for line in untracked.splitlines():
+        path = line.strip()
+        if not path:
+            continue
+        if paths and not any(path == p or path.startswith(p.rstrip("/") + "/") for p in paths):
+            continue
+        files.append(path)
+    return list(dict.fromkeys(files))
+
+
+def ref_exists(ref: str, cwd: Optional[str | Path] = None) -> bool:
+    return _run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd) is not None
+
+
+def merge_base(base: str, head: str = "HEAD", cwd: Optional[str | Path] = None) -> Optional[str]:
+    return _run_git(["merge-base", base, head], cwd)
+
+
+def files_at_ref(ref: str, prefix: str = "", cwd: Optional[str | Path] = None) -> list[str]:
+    """List tracked files at ``ref`` (optionally limited to a path prefix)."""
+    args = ["ls-tree", "-r", "--name-only", ref]
+    if prefix:
+        args.extend(["--", prefix])
+    output = _run_git(args, cwd) or ""
+    return [line.strip() for line in output.splitlines() if line.strip()]
+
+
+def file_at_ref(ref: str, path: str, cwd: Optional[str | Path] = None) -> Optional[str]:
+    """Return the contents of ``path`` at ``ref`` (``None`` if absent)."""
+    try:
+        result = subprocess.run(
+            ["git", "show", f"{ref}:{path}"],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
 def collect_git_info(cwd: Optional[str | Path] = None) -> GitInfo:
     commit = current_commit(cwd)
     if commit is None:
         return GitInfo()
     branch = current_branch(cwd)
-    status = _run_git(["status", "--porcelain"], cwd)
+    status = _run_git(["status", "--porcelain"], cwd, strip=False)
     files = changed_files(cwd=cwd) if status is not None else []
     return GitInfo(
         commit=commit,

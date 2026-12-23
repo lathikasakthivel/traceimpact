@@ -1,12 +1,14 @@
 # Roadmap
 
-PlanGuard 0.1.0 delivers the end-to-end loop for PostgreSQL: capture plans,
+PlanGuard 0.2.0 delivers the end-to-end loop for PostgreSQL: capture plans,
 benchmark in isolation, version baselines, detect and explain regressions,
-advise and test indexes, attribute queries to code, profile/replay workload and
-gate CI. This roadmap describes where the architecture is meant to go next. It
+advise and test indexes, attribute queries to code, profile/replay workload,
+gate CI, discover projects, attribute code/SQL/schema changes to affected
+queries, verify candidate fixes counterfactually and publish PR-aware check
+results. This roadmap describes where the architecture is meant to go next. It
 is direction, not a commitment to dates.
 
-For what already exists and what is deliberately deferred in 0.1.0, see
+For what already exists and what is deliberately deferred in 0.2.0, see
 [docs/project-status.md](docs/project-status.md).
 
 ---
@@ -14,18 +16,22 @@ For what already exists and what is deliberately deferred in 0.1.0, see
 ## Near term (stabilisation)
 
 - **Final acceptance testing and hardening** — execute the handoff checklist
-  (Docker isolation, HypoPG, GitHub/GitLab runners, PostgreSQL 13–16, Python
-  3.10–3.13), fix findings, publish the first stable release.
+  (Docker isolation, HypoPG, GitHub Check/PR publishing and GitLab/other
+  runners, PostgreSQL 13–16, Python 3.10–3.13), fix findings, publish the first
+  stable release.
 - **Packaging** — PyPI release, signed wheels, container image, Homebrew/Scoop
   convenience; CI installs switch from git URLs to versioned packages.
-- **CI polish** — ready-made PR comment posting (Markdown report), baseline
-  refresh workflow on main, GitLab component/template, Azure DevOps and
-  Jenkins examples.
+- **CI providers** — GitLab merge-request publishing provider, Azure DevOps,
+  Bitbucket and Jenkins examples; baseline refresh workflow on main.
 - **Refactoring** — split the gate/report logic out of `cli/commands/core.py`
   and the isolation/seeding lifecycle out of `benchmark/orchestrator.py`;
-  widen adapter capability protocols; enable `ruff`/`mypy` in CI.
+  share prepared-database lifecycle helpers with `impact/verify.py`; widen
+  adapter capability protocols; enable `ruff`/`mypy` in CI.
 - **Baseline lifecycle** — retention/pruning policies, `baseline diff`,
   comparison history and trend views.
+- **Change-impact depth** — live-database schema introspection/drift detection,
+  AST-based DDL modeling (dynamic/conditional migrations, expressions/partial
+  indexes), multi-fix composition and automatic migration patch suggestions.
 
 ## Workload intelligence
 
@@ -65,19 +71,16 @@ For what already exists and what is deliberately deferred in 0.1.0, see
 - **Multi-language extraction** — JavaScript/TypeScript (Prisma, Knex,
   TypeORM, raw SQL), Go (`database/sql`, sqlx, GORM), Java (JPA, jOOQ,
   MyBatis), Ruby (ActiveRecord), plus SQL-in-string templates and ORM query
-  builders reconstructed to SQL.
-- **PR diff attribution in CI** — expose `attribute_changes` /
-  `parse_unified_diff` through a CLI command and CI inputs (`--base`,
-  `--head`) so the gate highlights which changed files/lines own a regressed
-  query and posts targeted PR comments.
-- **Migration risk analysis** — connect `parse_schema_changes` to query
-  dependencies: before merging a migration, report which benchmarked queries
-  lose an index or a column and predict plan changes.
+  builders reconstructed to SQL. (0.2.0 covers Python extraction and static
+  framework detection for more ecosystems; migration/SQL/code diff attribution
+  is delivered through `impact`/`check`.)
 - **Commit bisecting** — when a gate fails, automatically locate the commit
   that introduced the regression by benchmarking checkouts in isolation.
 - **Causal explanations** — richer root-cause taxonomy (statistics staleness,
   data skew, parameter sniffing, bloat, type casts, join-order flips) with
   evidence-backed suggestions and links to the operator attribution.
+- **Verification depth** — lock-wait/throughput-aware concurrency modelling,
+  multi-fix evaluation and production-like write mixes for trade-off analysis.
 
 ## Database extensibility
 
@@ -103,7 +106,8 @@ For what already exists and what is deliberately deferred in 0.1.0, see
   a small local UI for browsing baselines, runs and comparisons.
 - **Ecosystem integrations** — GitHub App/bot (optional), GitLab merge-request
   widget, pre-commit hook for schema/query linting, Terraform/Ansible hooks
-  that run `planguard gate` on migration PRs.
+  that run `planguard gate`/`check` on migration PRs. (GitHub Checks + PR
+  comment publishing is delivered in 0.2.0 `check` mode.)
 - **Extensible rule packs** — user-defined diagnostic thresholds/rules and
   organisation-specific regression policies in `planguard.yml`.
 

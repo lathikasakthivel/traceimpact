@@ -4,21 +4,57 @@ All notable changes to PlanGuard are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-23
+
+Stage 2: zero-friction onboarding, persistent change-impact analysis,
+counterfactual fix verification and PR-aware CI reporting, on top of the 0.1.0
+core. Final end-to-end acceptance testing and production-readiness sign-off
+remain pending.
 
 ### Added
 
-- Documentation set: `README.md`, `docs/architecture.md`, `docs/cli.md`,
-  `docs/configuration.md`, `docs/ci-cd.md`, `docs/demo.md`,
-  `docs/development.md`, `docs/project-status.md`, `CONTRIBUTING.md`,
-  `ROADMAP.md`.
-- GitHub Actions composite action (`action.yml`) and reusable gate workflow
-  (`.github/workflows/planguard-gate.yml`), plus repository CI
-  (`.github/workflows/ci.yml`) covering unit tests on Python 3.10–3.13,
-  PostgreSQL integration tests and the demo end-to-end.
-- Unit tests for gate failure-policy precedence (`--fail-on` > `ci.fail_on` >
-  `thresholds.gate_fail_on`), strict config key validation, optional
-  `ci.fail_on`, and `benchmarks.parameter_sweep: false`.
+- **Discovery/onboarding:** `planguard scan` (read-only project/framework/SQL/
+  embedded-SQL/migration/seed/DB-URL discovery, optional `--check-db` probe,
+  masked DSNs) and rewritten `planguard init` that generates a tailored
+  `planguard.yml`, auto-exports embedded Python SQL to
+  `queries/discovered.sql`, and falls back to `queries/example.sql`.
+  Framework/ORM detection: Django, Flask, FastAPI, SQLAlchemy, Alembic, Prisma,
+  TypeORM, Sequelize, Knex, Drizzle, node-postgres, Rails, Go SQL.
+- **Change-impact engine:** `planguard impact analyze|list|show|candidates|
+  delete`; versioned schema catalog from ordered migrations, catalog diffing
+  (recovering dropped-index table/columns/definition, type changes,
+  constraints, renames), migration planning relative to base ref/explicit
+  files/latest, attribution of migration/SQL/Python changes to queries with
+  reasons, source references, affected objects and re-benchmarking priority,
+  fix candidates (`restore_index`, `create_index`, `analyze`) with
+  deterministic ids.
+- **Persistence:** SQLite tables `impacts`, `fix_candidates`, `verifications`;
+  content-addressed impact ids; re-saving preserves candidate verification
+  status; API endpoints for impacts, candidates, verifications and
+  `POST /api/v1/impact/analyze`.
+- **Counterfactual verification:** `planguard verify` measures target queries
+  before/after a fix in isolation, compares both states against the stored
+  baseline, classifies per-query resolution/introduction, reports storage
+  estimates/actual `pg_relation_size`, optional empirical write cost
+  (`--write-sql`) and concurrency probe (`--concurrency`), and persists the
+  verdict + candidate status (`resolved|partially_resolved|not_resolved|worse|
+  inconclusive`). External mode (`--allow-external`) is limited to reversible
+  `CREATE INDEX`/`ANALYZE`, refuses `IF NOT EXISTS` when the index exists and
+  drops created indexes.
+- **PR-aware CI:** `planguard check` (changed-query selection from migrations/
+  SQL/Python code, baseline comparison, reports, exit `10` on policy failure);
+  provider-neutral `planguard/ci/` layer with GitHub Checks API + idempotent PR
+  comment (`<!-- planguard:summary -->`, stdlib `urllib`), local/no-op
+  fallback, `ci.provider`/`check_name`/`publish_check`/`publish_comment`/
+  `changed_queries_only` config; composite action and reusable workflow
+  default to `mode: check` with `checks: write`/`pull-requests: write`.
+- **Config:** `.env` loading before `${VAR}` expansion (never overrides
+  existing environment variables).
+- **Tests:** `test_discovery.py`, `test_ci.py`, `test_impact.py`,
+  `test_verify.py`, `test_cli_stage2.py`, extended `test_api.py`, and
+  `tests/integration/test_stage2_postgres.py` (live PostgreSQL impact →
+  candidate → verify, CLI `check` with a simulated git regression migration,
+  external safety).
 
 ### Changed
 
@@ -39,6 +75,8 @@ project uses [Semantic Versioning](https://semver.org/).
   `--write-sql` is supplied.
 - Integration tests default to `postgresql://postgres@localhost:5432/postgres`
   for `PLANGUARD_TEST_DATABASE_URL`; mutating tests use throw-away databases.
+- Version bumped to `0.2.0` across package metadata, `planguard version` and
+  the API.
 
 ### Removed
 
@@ -52,6 +90,17 @@ project uses [Semantic Versioning](https://semver.org/).
   so SQL or query names containing square brackets (for example the list of
   failing queries in a gate failure) are printed literally instead of being
   interpreted as console markup.
+- `planguard init --force` without `--database-url` no longer carries over a
+  stale database URL from the old config.
+- `planguard check --format json` / `--no-json` option handling fixed.
+- Git porcelain status parsing preserves the leading space of the first line
+  (`.github/...` paths no longer become `github/...`); path normalisation keeps
+  leading dots.
+- `impact analyze` with explicit changed files does not fall back to analysing
+  the latest migration; no-changed-migration analysis keeps a non-empty schema
+  version.
+- sqlglot parse warnings are suppressed during SQL parsing/dependency
+  extraction.
 
 ## [0.1.0] - 2026-12-21
 
@@ -99,5 +148,6 @@ validated; final end-to-end acceptance testing pending.
   attribution, CLI, API) and live PostgreSQL integration suite.
 - **License:** MIT.
 
-[Unreleased]: https://github.com/planguard/planguard/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/planguard/planguard/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/planguard/planguard/releases/tag/v0.2.0
 [0.1.0]: https://github.com/planguard/planguard/releases/tag/v0.1.0

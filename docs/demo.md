@@ -233,8 +233,101 @@ planguard report --comparison latest --format markdown -o reports/latest.md
 ```
 
 The metadata store at `demo/.planguard/planguard.db` holds baselines, label
-bindings, runs, comparisons and report metadata. Delete it (or the whole
+bindings, runs, comparisons, reports and (for Stage 2 commands) impact records,
+fix candidates and verification results. Delete it (or the whole
 `demo/.planguard/` directory) to start over.
+
+### 10. Discover the project
+
+```bash
+planguard scan --dir demo
+```
+
+`scan` is read-only: it reports the detected project type (`raw-sql` for the
+demo), `queries.sql` (6 queries), the embedded SQL calls in `app.py`,
+the three migrations with their parsed schema changes, and the seed script. It
+never executes application code and masks database credentials.
+
+`planguard init` uses the same discovery to generate a tailored `planguard.yml`
+and query file in a new project. In a project with embedded SQL and no query
+files it exports the discovered SQL to `queries/discovered.sql` (or falls back
+to `queries/example.sql` with `--example`).
+
+### 11. Analyse migration impact
+
+```bash
+planguard impact analyze --config planguard-regression.yml \
+  --migration migrations/002_regression.sql --no-code
+planguard impact list
+planguard impact candidates latest
+```
+
+`002_regression.sql` drops `idx_orders_status_created_at (status, created_at)`
+and adds the narrow `idx_orders_status (status)`. The impact record (persisted
+in the metadata store) reports both schema changes with the table and columns
+recovered from the migration catalog, four affected queries with reasons and
+priority, and fix candidates:
+
+- `restore_index` — recreate the dropped composite index (with its original
+  definition);
+- `create_index` — missing indexes identified by the index advisor;
+- `analyze` — refresh planner statistics.
+
+Candidates are hypotheses; nothing is applied to your database. `impact show
+<id>` (or `impact show latest`) prints the evidence, and `impact candidates
+latest --json` is machine-readable.
+
+### 12. Verify a fix candidate
+
+```bash
+planguard verify --config planguard-regression.yml \
+  --candidate <restore-index-candidate-id>
+```
+
+`verify` prepares an isolated scratch database from the configured migrations
+and seed, measures the affected queries in the regressed state, applies the
+candidate fix there, measures again, compares both states against the stored
+`main` baseline and records the verdict plus write/storage/concurrency
+trade-offs. The candidate status in the store is updated
+(`verified_resolved`, `verified_partially_resolved`, …).
+
+You can also verify a SQL file directly. The demo fix migration restores the
+composite index, drops the narrow one and adds the missing indexes:
+
+```bash
+planguard verify --config planguard-regression.yml \
+  --file migrations/003_fix.sql --format json
+```
+
+On the demo with local PostgreSQL 16.11, `003_fix.sql` resolves the
+`order_history` variants but leaves residual regressions on `orders_by_status`
+and `customer_order_summary`; the verdict is `partially_resolved` and the
+command exits `10`. Storage estimates/measurements and write/concurrency
+notes are included in the result. Pass `--write-sql "INSERT ..."` to measure
+index write overhead and `--concurrency 4` to run a concurrent load probe.
+
+In `isolation.mode: none`, `verify` refuses to touch the target unless
+`--allow-external` is passed, and even then accepts only reversible
+`CREATE INDEX` / `ANALYZE` fixes, dropping indexes it created afterwards.
+
+### 13. Run the PR-aware check
+
+`planguard check` benchmarks only queries affected by the detected change set
+and compares them with the baseline. With no `--publish` and no GitHub token it
+runs in local mode and prints the summary:
+
+```bash
+planguard check --config planguard-regression.yml --no-publish --format json
+planguard check --config planguard-regression.yml --all-queries --no-publish
+```
+
+On a clean checkout `check` falls back to the full workload; `--all-queries`
+forces that mode explicitly. Against the regression config, the full-workload
+check reports the regressions (`order_history`, `orders_by_status`,
+`customer_order_summary`, plus warnings/improvements for the others), writes
+HTML/JSON/Markdown reports, prints the Markdown summary and exits `10`. With a
+GitHub token and the `checks: write` / `pull-requests: write` permissions it
+also creates/updates a Check run and one idempotent PR comment.
 
 ---
 
@@ -254,6 +347,16 @@ bindings, runs, comparisons and report metadata. Delete it (or the whole
 - **Index advice:** the advisor proposes the exact indexes that the fix
   migration adds, with storage and write-cost context.
 - **Code attribution:** the qid tags connect benchmark queries to `app.py`.
+- **Discovery:** `scan` finds the SQL workload, migrations, seed and framework
+  without executing project code or modifying a database.
+- **Impact attribution:** dropping the composite index is traced to the
+  affected queries, their source references and the schema objects involved;
+  fix candidates are generated from the migration catalog and index advisor.
+- **Counterfactual verification:** `verify` measures before/after in isolation
+  and reports whether the fix resolved or introduced regressions, plus
+  write/storage/concurrency trade-offs.
+- **PR check:** `check` selects affected queries, compares with the baseline
+  and produces a summary suitable for a GitHub Check run and PR comment.
 - **CI contract:** the healthy gate exits `0`; the regression gate exits `10`.
 
 ---
@@ -268,6 +371,9 @@ bindings, runs, comparisons and report metadata. Delete it (or the whole
 | Regression gate exits `0` | You probably ran it without `--config planguard-regression.yml`, or the baseline `main` was captured with the regression schema (it must be captured with the healthy config first). Delete `demo/.planguard/` and redo steps 2–4. |
 | `pg_trgm` extension missing | Install PostgreSQL contrib (`postgresql-contrib`) on the server, or remove the GIN recommendation path; `001_initial.sql` needs it. |
 | `index recommend` returns no recommendations on the regression config | Ensure you pass `--config planguard-regression.yml` and run from `demo/` (or pass `--queries`). |
+| `verify` exits `10` with `partially_resolved` | The fix did not resolve every regression against the stored baseline. Inspect the per-query before/after evidence in the JSON output; the demo's `003_fix.sql` intentionally leaves residual regressions. |
+| `check` selects all queries instead of changed queries | The base ref is missing locally (shallow clone) or the working tree is clean. Fetch the base branch (`fetch-depth: 0` in CI) or pass `--base`; use `--all-queries` deliberately for a full check. |
+| `init` generated `queries/example.sql` instead of discovered SQL | No SQL files or embedded SQL were found; use `--write-queries`/`scan` to inspect what was discovered, or add query files and re-run `init --force`. |
 
 ---
 

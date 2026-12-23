@@ -26,7 +26,8 @@ from planguard.cli.helpers import (
     parse_dataset_sizes,
     resolve_queries,
 )
-from planguard.config import Config, default_config_yaml, load_config
+from planguard.config import Config, load_config
+from planguard.discovery import discover_project, generate_config_yaml, mask_dsn, write_discovered_queries
 from planguard.errors import ConfigurationError, PlanGuardError, StorageError
 from planguard.git_utils import is_git_repo
 from planguard.reporting.renderers import write_report
@@ -47,9 +48,16 @@ WHERE id = :id;
 @click.option("--dir", "directory", type=click.Path(file_okay=False), default=".", show_default=True, help="Project directory.")
 @click.option("--database-url", default=None, help="Database URL to write into planguard.yml.")
 @click.option("--force", is_flag=True, help="Overwrite an existing planguard.yml.")
-@click.option("--example/--no-example", default=True, help="Create an example query file.")
-def init_cmd(directory, database_url, force, example) -> None:
-    """Create a PlanGuard configuration in a project."""
+@click.option("--example/--no-example", default=True, help="Create an example query file when no queries are discovered.")
+@click.option("--extract-queries/--no-extract-queries", default=True, help="Export SQL found in application code when no query files exist.")
+@click.option("--check-db", is_flag=True, help="Probe the discovered PostgreSQL URL (read-only connection).")
+def init_cmd(directory, database_url, force, example, extract_queries, check_db) -> None:
+    """Create a tailored PlanGuard configuration by inspecting the project.
+
+    Discovers frameworks/ORMs, query files, SQL embedded in application code,
+    migrations, seed data and PostgreSQL URLs without executing application code
+    or modifying any database.
+    """
     root = Path(directory).resolve()
     root.mkdir(parents=True, exist_ok=True)
     config_file = root / "planguard.yml"
@@ -58,37 +66,66 @@ def init_cmd(directory, database_url, force, example) -> None:
             f"{config_file} already exists.",
             hint="Use --force to overwrite it.",
         )
-    yaml_text = default_config_yaml()
-    if database_url:
-        import re
-
-        yaml_text = re.sub(
-            r"^  url: .*$",
-            f"  url: {database_url}",
-            yaml_text,
-            count=1,
-            flags=re.MULTILINE,
-        )
+    discovery = discover_project(
+        root,
+        check_db=check_db,
+        database_url=database_url,
+        ignore_config_url=force and not database_url,
+    )
+    yaml_text = generate_config_yaml(discovery, project=discovery.project_name, database_url=database_url)
     config_file.write_text(yaml_text, encoding="utf-8")
     (root / ".planguard").mkdir(exist_ok=True)
     created = [config_file]
-    if example:
+    exported_queries = False
+    if not discovery.query_files:
         queries_dir = root / "queries"
-        queries_dir.mkdir(exist_ok=True)
-        example_file = queries_dir / "example.sql"
-        if not example_file.exists():
-            example_file.write_text(_EXAMPLE_QUERY, encoding="utf-8")
-            created.append(example_file)
+        if extract_queries and discovery.embedded_queries:
+            queries_dir.mkdir(exist_ok=True)
+            target = queries_dir / "discovered.sql"
+            if not target.exists():
+                written = write_discovered_queries(discovery.embedded_queries, target, root=root)
+                if written is not None:
+                    created.append(written)
+                    exported_queries = True
+        elif example:
+            queries_dir.mkdir(exist_ok=True)
+            example_file = queries_dir / "example.sql"
+            if not example_file.exists():
+                example_file.write_text(_EXAMPLE_QUERY, encoding="utf-8")
+                created.append(example_file)
     console.print("[green]PlanGuard initialised.[/green]")
     for path in created:
         console.print(f"  created {path}")
+    if discovery.frameworks:
+        console.print("  detected: " + escape(", ".join(discovery.frameworks)))
+    if discovery.query_files:
+        console.print(
+            f"  using {len(discovery.query_files)} discovered query file(s) ({discovery.query_count} queries)"
+        )
+    elif exported_queries:
+        console.print(
+            f"  exported {len(discovery.embedded_queries)} SQL query(ies) found in application code to queries/discovered.sql"
+        )
+    if discovery.migration_dir:
+        console.print(
+            f"  migrations: {discovery.relative(discovery.migration_dir)} ({discovery.schema_change_count} schema change(s))"
+        )
+    if discovery.suggested_database_url:
+        console.print(
+            f"  database: {escape(mask_dsn(discovery.suggested_database_url))} "
+            f"({escape(discovery.database_candidates[0].source)})"
+        )
+    elif not database_url:
+        console.print("  database: [yellow]not discovered[/yellow] — set PLANGUARD_DATABASE_URL or edit planguard.yml")
+    for warning in discovery.warnings:
+        console.print(f"  [yellow]warning:[/yellow] {escape(warning)}")
     console.print(
         "\nNext steps:\n"
         "  1. Set your database URL:  export PLANGUARD_DATABASE_URL=postgresql://user:pass@localhost:5432/mydb\n"
-        "  2. Add queries under queries/ (or set benchmarks.queries in planguard.yml)\n"
+        "  2. Review queries:         planguard scan --write-queries queries/discovered.sql (or add queries under queries/)\n"
         "  3. Capture a baseline:     planguard benchmark --label main\n"
         "  4. Analyse plans:          planguard analyze\n"
-        "  5. Check for regressions:  planguard gate --baseline main"
+        "  5. Check for regressions:  planguard check --baseline main"
     )
 
 

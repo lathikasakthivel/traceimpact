@@ -62,6 +62,11 @@ them even in a full run.
 | `test_reporting.py` | Terminal/Markdown/HTML/JSON renderers. |
 | `test_code_attribution.py` | Python SQL extractor, qid/fingerprint mapper, diff parsing. |
 | `test_cli.py` | Click commands via `CliRunner` (exit codes, JSON output, files). |
+| `test_cli_stage2.py` | `scan`, `init`, `check`, `impact` and `verify` CLI flows. |
+| `test_discovery.py` | Project/framework/query/migration/seed discovery, config generation, DSN masking. |
+| `test_ci.py` | PR context detection, provider resolution, GitHub Checks/comment publishing (stubbed transport), summaries. |
+| `test_impact.py` | Schema catalogs and diffs, migration planning, impact analysis, fix candidates, persistence. |
+| `test_verify.py` | Counterfactual verification verdicts, trade-offs, external safety, persistence. |
 | `test_api.py` | FastAPI endpoints via `TestClient` (skipped if `fastapi` is not installed). |
 
 Plan fixtures in `tests/fixtures/plan_*.json` are real PostgreSQL `EXPLAIN
@@ -71,7 +76,7 @@ plan, sort spill, regressed/improved pair).
 > Note: rich console output is not captured by click's `CliRunner`; CLI tests
 > assert on exit codes, generated files and JSON printed to stdout.
 
-### Integration tests (`tests/integration/test_postgres.py`)
+### Integration tests (`tests/integration/`)
 
 Integration tests exercise the real PostgreSQL adapter, isolation providers
 and CLI end-to-end. They read the maintenance database URL from
@@ -118,6 +123,17 @@ What is covered:
   `index test`, `code`, `report`, `doctor` through `CliRunner` against real
   throw-away databases.
 
+`tests/integration/test_stage2_postgres.py` covers Stage 2 against live
+PostgreSQL:
+
+- impact analysis → restore-index candidate → `verify_fix` resolved in scratch
+  isolation with write/storage/concurrency trade-offs, persisted candidate
+  status and CLI `verify` exit `0`;
+- CLI `check` with a simulated git regression migration: changed-query
+  selection, report writing and exit `10`;
+- external `--allow-external` reversible index fix and refusal of destructive
+  fixes on a non-isolated target.
+
 Tests that need optional extensions skip cleanly (`hypopg`), and the whole
 module skips when the maintenance database is unreachable.
 
@@ -143,7 +159,7 @@ dependencies.
 ├── CHANGELOG.md / CONTRIBUTING.md / ROADMAP.md
 ├── .github/workflows/
 │   ├── ci.yml                      # unit matrix, integration, demo end-to-end
-│   └── planguard-gate.yml          # reusable gate workflow (workflow_call)
+│   └── planguard-gate.yml          # reusable check/gate workflow (workflow_call)
 ├── docs/                           # user and contributor documentation
 ├── demo/                           # e-commerce demo project (schema, seed, queries, app, configs)
 ├── src/planguard/                  # package source (see docs/architecture.md)
@@ -151,7 +167,9 @@ dependencies.
     ├── conftest.py
     ├── fixtures/                   # EXPLAIN JSON fixtures
     ├── unit/                       # fast, database-free tests
-    └── integration/test_postgres.py
+    └── integration/
+        ├── test_postgres.py        # adapter, isolation, benchmark, gate, index, CLI
+        └── test_stage2_postgres.py # impact, verification, check
 ```
 
 Module-by-module responsibilities are described in
@@ -242,6 +260,9 @@ cd demo
 planguard benchmark --label main
 planguard gate --baseline main
 planguard gate --config planguard-regression.yml --baseline main   # exit 10
+planguard impact analyze --config planguard-regression.yml --migration migrations/002_regression.sql --no-code
+planguard verify --config planguard-regression.yml --file migrations/003_fix.sql
+planguard check --config planguard-regression.yml --all-queries --no-publish
 ```
 
 ## Submitting changes

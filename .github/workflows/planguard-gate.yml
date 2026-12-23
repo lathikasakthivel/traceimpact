@@ -1,7 +1,11 @@
-# Reusable PlanGuard performance-gate workflow.
+# Reusable PlanGuard performance workflow.
 #
 # Call it from a workflow in your repository, for example:
 #
+#   permissions:
+#     contents: read
+#     checks: write
+#     pull-requests: write
 #   jobs:
 #     performance:
 #       uses: <owner>/planguard/.github/workflows/planguard-gate.yml@main
@@ -15,17 +19,28 @@
 #   1. starts a throw-away PostgreSQL service container;
 #   2. installs PlanGuard (from PyPI, a git URL, or a local checkout);
 #   3. optionally imports a baseline JSON export and binds it to `baseline`;
-#   4. runs `planguard gate` (benchmark -> compare -> reports -> exit code);
+#   4. runs `planguard check` (default) or `planguard gate`:
+#      - check: change-impact analysis, changed-query selection, benchmark,
+#        compare against the target baseline, publish a GitHub Check run and an
+#        idempotent PR summary comment, and write HTML/JSON/Markdown reports;
+#      - gate: benchmark the full workload and compare against the baseline;
 #   5. publishes the Markdown report to the job summary and uploads reports.
 #
-# Exit codes: 0 = gate passed, 10 = regressions exceeded the policy, other
-# non-zero values are configuration / connection / isolation errors.
+# Exit codes: 0 = passed (or no queries affected), 10 = regressions exceeded the
+# policy, other non-zero values are configuration / connection / isolation errors.
 
-name: PlanGuard Gate (reusable)
+name: PlanGuard Performance Gate (reusable)
 
 on:
   workflow_call:
     inputs:
+      mode:
+        description: >
+          "check" (default) runs the PR-aware check with changed-query selection
+          and GitHub Checks / PR comment reporting. "gate" runs the legacy
+          full-workload gate.
+        type: string
+        default: check
       config:
         description: Path to planguard.yml (relative to working-directory).
         type: string
@@ -35,7 +50,7 @@ on:
         type: string
         default: ""
       baseline-file:
-        description: Optional baseline JSON export (from `planguard baseline export`) to import before gating.
+        description: Optional baseline JSON export (from `planguard baseline export`) to import before running.
         type: string
         default: ""
       fail-on:
@@ -64,8 +79,24 @@ on:
         description: Directory where HTML/JSON/Markdown reports are written.
         type: string
         default: reports
+      publish:
+        description: In check mode, publish the GitHub Check run and PR summary comment.
+        type: boolean
+        default: true
+      base-ref:
+        description: Base git ref for change detection. Empty uses the PR base branch.
+        type: string
+        default: ""
+      all-queries:
+        description: In check mode, benchmark all configured queries instead of changed-query selection.
+        type: boolean
+        default: false
+      fetch-depth:
+        description: Git history depth for checkout (0 fetches full history so changed-query selection can find the base branch).
+        type: number
+        default: 0
       extra-args:
-        description: Extra arguments appended to `planguard gate`.
+        description: Extra arguments appended to the PlanGuard command.
         type: string
         default: ""
       artifact-name:
@@ -75,10 +106,12 @@ on:
 
 permissions:
   contents: read
+  checks: write
+  pull-requests: write
 
 jobs:
   gate:
-    name: PlanGuard gate
+    name: PlanGuard
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -99,6 +132,8 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ inputs.fetch-depth }}
 
       - uses: actions/setup-python@v5
         with:
@@ -124,13 +159,18 @@ jobs:
           fi
           planguard baseline import "$PLANGUARD_BASELINE_FILE" "${args[@]}"
 
-      - name: Run PlanGuard gate
+      - name: Run PlanGuard
         env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLANGUARD_MODE: ${{ inputs.mode }}
           PLANGUARD_CONFIG: ${{ inputs.config }}
           PLANGUARD_BASELINE: ${{ inputs.baseline }}
           PLANGUARD_FAIL_ON: ${{ inputs.fail-on }}
           PLANGUARD_DB_URL: ${{ inputs.database-url }}
           PLANGUARD_REPORT_DIR: ${{ inputs.report-dir }}
+          PLANGUARD_PUBLISH: ${{ inputs.publish }}
+          PLANGUARD_BASE_REF: ${{ inputs.base-ref }}
+          PLANGUARD_ALL_QUERIES: ${{ inputs.all-queries }}
           PLANGUARD_EXTRA_ARGS: ${{ inputs.extra-args }}
         run: |
           args=(--config "$PLANGUARD_CONFIG" --report-dir "$PLANGUARD_REPORT_DIR")
@@ -143,8 +183,22 @@ jobs:
           if [ -n "$PLANGUARD_DB_URL" ]; then
             args+=(--db "$PLANGUARD_DB_URL")
           fi
-          # shellcheck disable=SC2086
-          planguard gate "${args[@]}" $PLANGUARD_EXTRA_ARGS
+          if [ "$PLANGUARD_MODE" = "gate" ]; then
+            # shellcheck disable=SC2086
+            planguard gate "${args[@]}" $PLANGUARD_EXTRA_ARGS
+          else
+            if [ "$PLANGUARD_PUBLISH" = "false" ]; then
+              args+=(--no-publish)
+            fi
+            if [ -n "$PLANGUARD_BASE_REF" ]; then
+              args+=(--base "$PLANGUARD_BASE_REF")
+            fi
+            if [ "$PLANGUARD_ALL_QUERIES" = "true" ]; then
+              args+=(--all-queries)
+            fi
+            # shellcheck disable=SC2086
+            planguard check "${args[@]}" $PLANGUARD_EXTRA_ARGS
+          fi
 
       - name: Publish Markdown report to the job summary
         if: always()

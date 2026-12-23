@@ -47,9 +47,10 @@ migrations + seed ──► Isolation provider ──► benchmark executor ─�
 
 ```
 src/planguard/
-├── config.py                 # pydantic settings, env expansion, default template
+├── config.py                 # pydantic settings, env expansion, dotenv, default template
 ├── errors.py                 # domain error hierarchy with stable exit codes
-├── git_utils.py              # branch / commit collection (optional git metadata)
+├── git_utils.py              # git metadata, refs, file-at-ref and diff helpers
+├── discovery.py              # read-only project/DB discovery and config generation
 ├── version.py
 ├── models/                   # pydantic data models shared across layers
 │   ├── query.py              # Query, parameter combinations
@@ -60,6 +61,7 @@ src/planguard/
 │   ├── index.py              # IndexRecommendation, ExistingIndex, IndexReport
 │   ├── regression.py         # RegressionFinding, ComparisonReport, Diagnosis
 │   ├── report.py             # AnalysisReport
+│   ├── impact.py             # ImpactRecord, FixCandidate, VerificationResult, trade-offs
 │   └── workload.py           # WorkloadEntry, WorkloadProfile, WorkloadReplayResult
 ├── sql/
 │   ├── parser.py             # splitting, directives, placeholders, normalisation, fingerprints
@@ -88,18 +90,31 @@ src/planguard/
 │   ├── write_cost.py         # storage estimate, heuristic + empirical write overhead
 │   └── workload.py           # pg_stat_statements profiling + replay
 ├── storage/
-│   ├── ids.py                # content-addressed baseline ids
-│   └── sqlite_store.py       # SQLite store: baselines, labels, runs, comparisons, reports
+│   ├── ids.py                # content-addressed baseline and impact ids
+│   └── sqlite_store.py       # SQLite store: baselines, labels, runs, comparisons, reports,
+│                             #   impacts, fix candidates, verifications
 ├── code_attribution/
 │   ├── extractor.py          # Python AST SQL extraction (raw SQL, Django ORM)
 │   └── mapper.py             # qid / fingerprint mapping, diff parsing, change attribution
+├── impact/
+│   ├── catalog.py            # versioned schema catalog from ordered migrations + diffs
+│   ├── analyzer.py           # migration planning, query attribution, risk/priority, impact records
+│   ├── candidates.py         # fix candidate generation (restore/create index, ANALYZE)
+│   ├── selection.py          # base-ref resolution, changed files, changed-query selection
+│   └── verify.py             # counterfactual before/after verification + trade-offs
+├── ci/
+│   ├── context.py            # PR/CI context detection (GitHub Actions or local)
+│   ├── provider.py           # provider-neutral interface + resolution
+│   ├── github.py             # GitHub Checks API + idempotent PR comment (stdlib urllib)
+│   └── summary.py            # Markdown/terminal check summaries
 ├── reporting/
 │   ├── renderers.py          # terminal, Markdown, HTML, JSON renderers
 │   └── templates/            # report.html, report.md (Jinja2)
 ├── cli/
 │   ├── main.py               # Click group, domain error → exit code mapping
 │   ├── helpers.py            # shared CLI helpers
-│   └── commands/             # core, baseline, index, workload, code, serve
+│   └── commands/             # core, baseline, index, workload, code, serve,
+│                             #   scan, check, impact, verify
 └── api/
     └── app.py                # optional FastAPI application
 ```
@@ -473,10 +488,19 @@ with a 30 s busy timeout. Tables:
 | `runs` | Benchmark runs (summary columns + full JSON `data`). |
 | `comparisons` | Comparison reports (verdict, label, environment + JSON `data`). |
 | `reports` | Report metadata (kind, format, path, JSON metadata). |
+| `impacts` | Version-aware impact records (schema versions, git commit, query fingerprints, changes, affected queries, summary + full JSON `data`). |
+| `fix_candidates` | Candidate fixes per impact (kind, SQL, targets, rationale, status, `verification_id`). |
+| `verifications` | Counterfactual verification results (verdict, baseline, before/after metrics, trade-offs + full JSON `data`). |
 
 `resolve_baselines(ref)` resolves `None`/`"latest"` (latest per query id), a
 label (latest per query id among bindings), or a single baseline id. Label
 resolution orders by creation time ascending so later baselines win.
+
+Impact ids are content-addressed via `compute_impact_id` (schema version,
+previous schema version, git commit, query fingerprints, changes). Re-saving
+the same impact preserves candidate statuses and verification links, and
+`get_impact` overlays the current candidate status/verification id from
+`fix_candidates`.
 
 `export_baselines(label=...)` returns full baseline dictionaries suitable for
 `baseline import` (array or `{"baselines": [...]}`).
@@ -521,7 +545,8 @@ Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
   2. **fingerprint match** — normalized SQL fingerprints are equal.
   `tag_sql()` and `strip_qid()` insert/remove qid comments;
   `parse_unified_diff()` and `attribute_changes()` map unified diffs to
-  changed queries (library-level today).
+  changed queries; the impact engine and `check` use them for change
+  attribution.
 
 ## Workload intelligence
 
@@ -537,6 +562,96 @@ Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
   connection), fixed iterations or a duration, in isolation by default
   (migrations + seed applied to the scratch database first). Every statement is
   executed through `measure()` and rolled back.
+
+## Discovery and onboarding (`discovery.py`)
+
+`planguard scan` and `planguard init` share a read-only discovery pass:
+
+- detects frameworks/ORMs and migration tools from manifests and layout
+  (Django, Flask, FastAPI, SQLAlchemy, Alembic, Prisma, TypeORM, Sequelize,
+  Knex, Drizzle, node-postgres, Rails, Go SQL);
+- finds SQL query files, extracts SQL embedded in Python code, locates
+  migration directories and seed scripts;
+- collects PostgreSQL URL candidates from the environment, `.env`, an existing
+  config, `alembic.ini`, Django settings and docker-compose files;
+- optionally probes a candidate with a read-only connection (`--check-db`).
+
+No project code is executed and no database is modified. Credentials are
+masked via `mask_dsn` in human and JSON output. `init` writes a commented
+`planguard.yml` tailored to what was found, exports embedded SQL to
+`queries/discovered.sql` when no query files exist, and falls back to
+`queries/example.sql` with `--example`.
+
+## Change impact engine (`impact/`)
+
+The impact engine connects code, SQL and schema changes to benchmark queries
+without requiring a live database:
+
+1. **Versioned schema catalog** (`catalog.py`): ordered migrations (from the
+   base ref and/or the working tree, or explicit files) are parsed with the
+   existing statement splitter and `parse_schema_changes` into tables, columns,
+   indexes and constraints. Diffing previous vs current catalogs recovers the
+   table/columns/definition of dropped indexes, type changes, constraints and
+   renames. `schema_version` is a content hash of the catalog.
+2. **Migration planning** (`analyzer.py`): determines which migrations were
+   added/changed relative to a base ref (or explicit files), including the
+   "no migration changed" case. Base-ref files are read with git helpers
+   (`git ls-tree` / `git show`).
+3. **Attribution**: changed SQL files, migration SQL and Python application
+   code are attributed to configured queries using SQL fingerprints, table
+   dependencies (`extract_dependencies`), `map_queries_to_code` and
+   `attribute_changes`. Each affected query gets reasons, source references,
+   risk level and a re-benchmarking priority; affected tables, columns,
+   indexes and constraints are listed.
+4. **Fix candidates** (`candidates.py`): deterministic candidates tied to the
+   impact id — restore a dropped index with its recovered definition, create
+   missing indexes via the index advisor, or `ANALYZE`. Candidates are
+   hypotheses, never applied automatically.
+5. **Persistence**: `ImpactRecord`s are stored with a content-addressed id;
+   re-saving the same impact preserves verification status of candidates.
+
+`planguard impact analyze|list|show|candidates|delete` exposes this as a CLI;
+`planguard check` uses `selection.py` to pick only affected queries for a PR.
+
+## Counterfactual verification (`impact/verify.py`)
+
+`verify_fix` answers whether a fix resolves a regression and what it costs:
+
+1. resolve target queries (from a candidate, an impact record, explicit query
+   ids or the configured workload) and the stored baseline (default
+   `ci.baseline`);
+2. prepare an isolated database from migrations + seed (scratch/docker), or,
+   only with `--allow-external`, accept reversible `CREATE INDEX`/`ANALYZE`
+   fixes on a non-isolated target and drop created indexes afterwards;
+3. measure the queries before the fix, apply the fix, measure again (optional
+   write-cost statement and concurrent load probe with N workers);
+4. compare both states against the stored baseline with `compare_query` to
+   classify regressions/improvements per query;
+5. compute storage estimates/actual `pg_relation_size`, write-cost notes and
+   concurrency notes; produce a verdict (`resolved`, `partially_resolved`,
+   `not_resolved`, `worse`, `inconclusive`), persist it and update the
+   candidate status.
+
+`verify` exits `0` for `resolved`/`inconclusive` and `10` for the other
+verdicts.
+
+## CI / PR intelligence (`ci/`)
+
+- `context.py` detects GitHub Actions/PR context from `GITHUB_*` variables and
+  the event payload, with `PLANGUARD_BASE_REF`/`PLANGUARD_*` overrides for local
+  simulation and a `local` fallback.
+- `selection.py` resolves the base ref, detects changed files (merge-base diff
+  + uncommitted/untracked files) and selects affected queries via the impact
+  engine.
+- `provider.py` defines a provider-neutral publishing interface; `github.py`
+  implements it with stdlib `urllib`: create/update a Check run named by
+  `ci.check_name` and create/update one PR comment identified by the marker
+  `<!-- planguard:summary -->`. Tokens are never serialised into reports.
+- `summary.py` renders the Markdown/terminal check summary (selection reasons,
+  findings, reports, baseline).
+- `planguard check` orchestrates selection, benchmark/compare, report writing
+  and publishing, and exits with the same stable codes as `gate`. GitLab or
+  other CI providers can implement the same interface.
 
 ## Optional REST API
 
@@ -557,6 +672,14 @@ Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
 | POST | `/api/v1/compare` | Benchmark and compare against a baseline. |
 | POST | `/api/v1/explain` | Parse/explain a SQL statement. |
 | GET | `/api/v1/report/latest` | Latest report (JSON or HTML via `?format=html`). |
+| GET | `/api/v1/impacts` | List stored impact records (`limit`, `schema_version`). |
+| GET | `/api/v1/impacts/latest` | Latest impact record. |
+| GET | `/api/v1/impacts/{id}` | Impact record detail. |
+| DELETE | `/api/v1/impacts/{id}` | Delete an impact record and its candidates/verifications. |
+| GET | `/api/v1/impacts/{id}/candidates` | Fix candidates for an impact (`{"candidates": [...]}`). |
+| POST | `/api/v1/impact/analyze` | Run impact analysis for explicit changed files/migrations. |
+| GET | `/api/v1/verifications` | List stored verification results. |
+| GET | `/api/v1/verifications/{id}` | Verification result detail. |
 
 The API has no authentication and binds to `127.0.0.1:8765` by default.
 
@@ -580,5 +703,11 @@ the failing findings and uses exit code `10`.
 - **New source language for code attribution** — extend
   `code_attribution/extractor.py`; the mapper and qid/fingerprint matching are
   language-agnostic.
+- **New CI provider** — implement the provider interface in `planguard/ci/`
+  and resolve it from `ci.provider`; `check` does not need provider-specific
+  code.
+- **New fix candidate kind** — extend `impact/candidates.py` and the
+  verification engine if the fix needs special safety rules.
 - **Team metadata store** — `SQLiteStore` is the only storage implementation;
-  a PostgreSQL-backed store can mirror its interface for shared baselines.
+  a PostgreSQL-backed store can mirror its interface for shared baselines and
+  impact history.

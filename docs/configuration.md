@@ -10,7 +10,9 @@ Relative paths in the configuration (query globs, migrations, seed scripts,
 the metadata store, report files, `code.roots`) are resolved against the
 directory that contains the config file.
 
-`planguard init` writes a commented template of this file.
+`planguard init` inspects the project and writes a tailored, commented template
+of this file; `planguard scan` reports what it discovered without writing
+anything.
 
 ---
 
@@ -31,6 +33,13 @@ database:
 Expansion runs before validation, recursively through strings, lists and
 mappings. This works in any string field (URLs, paths, labels, report names).
 
+A `.env` file in the project directory (the config file's directory, or the
+current directory when no config exists) is loaded before `${VAR}` expansion.
+Simple `KEY=VALUE` lines, `#` comments and optional single/double quotes are
+supported. Existing environment variables always win: `.env` never overrides
+them. This makes `planguard check` work locally with the same secrets/URLs as
+CI without exporting them manually.
+
 ### Environment variables read by PlanGuard
 
 | Variable | Used by | Purpose |
@@ -39,6 +48,9 @@ mappings. This works in any string field (URLs, paths, labels, report names).
 | `DATABASE_URL` | all database commands | Last-resort fallback database URL. |
 | `PLANGUARD_DATASET_SIZE` | seed scripts | Requested dataset size for the current isolated run. |
 | `PLANGUARD_TEST_DATABASE_URL` | integration tests | PostgreSQL maintenance URL for `tests/integration`. |
+| `GITHUB_ACTIONS`, `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY`, `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_BASE_REF`, `GITHUB_HEAD_REF`, `GITHUB_SERVER_URL`, `GITHUB_API_URL`, `GITHUB_RUN_ID`, `GITHUB_ACTOR` | `check` | GitHub Actions / PR context detection. |
+| `GITHUB_TOKEN` / `GH_TOKEN` | `check` | Token used to publish the Check run and PR comment. |
+| `PLANGUARD_BASE_REF`, `PLANGUARD_HEAD_REF`, `PLANGUARD_PR_NUMBER`, `PLANGUARD_REPOSITORY`, `PLANGUARD_GITHUB_TOKEN` | `check` | Local/offline overrides for simulating a PR context. |
 
 Database URL precedence: `--db URL` → `database.url` → `PLANGUARD_DATABASE_URL`
 → `DATABASE_URL`.
@@ -115,11 +127,16 @@ isolation:
   startup_timeout_s: 60              # Docker readiness wait
 
 ci:
-  baseline: main                     # default baseline ref for `planguard gate`
+  baseline: main                     # default baseline ref for gate / check / verify
   fail_on: warning                   # optional; overrides thresholds.gate_fail_on (none|warning|critical)
   report: planguard-report.html
   json_report: planguard-report.json
   markdown_report: planguard-report.md
+  provider: auto                     # auto | github | local | none
+  check_name: PlanGuard              # GitHub Check run name
+  publish_check: true                # publish the Check run (GitHub provider)
+  publish_comment: true              # publish/update the PR summary comment (GitHub provider)
+  changed_queries_only: true         # check benchmarks only affected queries when true
 ```
 
 Unknown keys are rejected with a configuration error (exit code `2`), which
@@ -230,13 +247,26 @@ PlanGuard creates the throw-away database on the same server.
 
 ### `ci`
 
-- `baseline` is the default baseline label/id for `planguard gate`.
-- `fail_on` is optional. **Gate failure precedence: `--fail-on` CLI option →
+- `baseline` is the default baseline label/id for `planguard gate`,
+  `planguard check` and `planguard verify`.
+- `fail_on` is optional. **Failure precedence: `--fail-on` CLI option →
   `ci.fail_on` → `thresholds.gate_fail_on`.**
 - `report`, `json_report`, `markdown_report` name the files written by
-  `planguard gate` under `--report-dir` (or the project root). Gate writes all
-  three formats unless disabled with `--no-html`, `--no-json` or
-  `--no-markdown`.
+  `planguard gate` and `planguard check` under `--report-dir` (or the project
+  root). They write all three formats unless disabled with `--no-html`,
+  `--no-json` or `--no-markdown`.
+- `provider` selects the PR/check reporting provider: `auto` (default) uses
+  GitHub when a repository and token are present in the environment, otherwise
+  local; `github` forces GitHub; `local` prints the Markdown summary only;
+  `none` disables provider resolution. Local runs never make network calls.
+- `check_name` is the GitHub Check run name (default `PlanGuard`).
+- `publish_check` / `publish_comment` toggle Check run and idempotent PR
+  comment publishing. Publishing requires `checks: write` and
+  `pull-requests: write`; `--no-publish` disables both for one run.
+- `changed_queries_only: true` (default) makes `planguard check` benchmark only
+  queries affected by the detected changes; set to `false` to always benchmark
+  the full configured workload. `--all-queries` and `--no-impact` also bypass
+  selection for one run.
 
 | `fail_on` | Exit code `10` when… |
 |---|---|

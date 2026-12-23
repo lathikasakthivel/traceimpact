@@ -35,6 +35,14 @@ class ExplainRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class ImpactRequest(BaseModel):
+    base_ref: Optional[str] = Field(default=None, description="Base git ref used to compute the schema/change delta.")
+    changed_files: Optional[list[str]] = Field(default=None, description="Explicit changed files (overrides git detection).")
+    migration_files: Optional[list[str]] = Field(default=None, description="Explicit changed migration files.")
+    include_code: bool = True
+    persist: bool = True
+
+
 def create_app(config_path: Optional[str] = None):
     """Create the FastAPI application."""
     try:
@@ -61,10 +69,11 @@ def create_app(config_path: Optional[str] = None):
     from planguard.sql.parser import to_psycopg_sql
     from planguard.sql.query_files import parse_query_text
     from planguard.storage.sqlite_store import SQLiteStore
+    from planguard.version import __version__
 
     app = FastAPI(
         title="PlanGuard API",
-        version="0.1.0",
+        version=__version__,
         description="Local-first PostgreSQL performance engineering API.",
     )
 
@@ -87,7 +96,7 @@ def create_app(config_path: Optional[str] = None):
     @app.get("/health")
     def health() -> dict[str, Any]:
         config = get_config()
-        return {"status": "ok", "project": config.project, "version": "0.1.0"}
+        return {"status": "ok", "project": config.project, "version": __version__}
 
     # ---- baselines -------------------------------------------------------
     @app.get("/api/v1/baselines")
@@ -158,6 +167,97 @@ def create_app(config_path: Optional[str] = None):
         config = get_config()
         with get_store(config) as store:
             return {"reports": store.list_reports(limit=limit)}
+
+    # ---- change impact / verification history ----------------------------
+    @app.get("/api/v1/impacts")
+    def list_impacts(
+        limit: int = Query(default=50, ge=1, le=500),
+        schema_version: Optional[str] = None,
+        project: Optional[str] = None,
+    ):
+        config = get_config()
+        with get_store(config) as store:
+            return {
+                "impacts": store.list_impacts(project=project, schema_version=schema_version, limit=limit),
+                "stats": store.impact_stats(),
+            }
+
+    @app.get("/api/v1/impacts/latest")
+    def latest_impact():
+        config = get_config()
+        with get_store(config) as store:
+            record = store.latest_impact()
+        if record is None:
+            raise HTTPException(status_code=404, detail="No stored impact analyses.")
+        return record.model_dump(mode="json")
+
+    @app.get("/api/v1/impacts/{impact_id}")
+    def get_impact(impact_id: str):
+        config = get_config()
+        with get_store(config) as store:
+            record = store.get_impact(impact_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"Impact record '{impact_id}' not found")
+        return record.model_dump(mode="json")
+
+    @app.delete("/api/v1/impacts/{impact_id}")
+    def delete_impact(impact_id: str):
+        config = get_config()
+        with get_store(config) as store:
+            deleted = store.delete_impact(impact_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Impact record '{impact_id}' not found")
+        return {"deleted": True, "id": impact_id}
+
+    @app.get("/api/v1/impacts/{impact_id}/candidates")
+    def list_impact_candidates(impact_id: str):
+        config = get_config()
+        with get_store(config) as store:
+            if store.get_impact(impact_id) is None:
+                raise HTTPException(status_code=404, detail=f"Impact record '{impact_id}' not found")
+            candidates = store.list_fix_candidates(impact_id)
+        return {"candidates": [c.model_dump(mode="json") for c in candidates]}
+
+    @app.get("/api/v1/verifications")
+    def list_verifications(
+        limit: int = Query(default=50, ge=1, le=500),
+        impact_id: Optional[str] = None,
+        candidate_id: Optional[str] = None,
+    ):
+        config = get_config()
+        with get_store(config) as store:
+            rows = store.list_verifications(
+                impact_id=impact_id, fix_candidate_id=candidate_id, limit=limit
+            )
+        return {"verifications": rows}
+
+    @app.get("/api/v1/verifications/{verification_id}")
+    def get_verification(verification_id: str):
+        config = get_config()
+        with get_store(config) as store:
+            result = store.get_verification(verification_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail=f"Verification '{verification_id}' not found")
+        return result.model_dump(mode="json")
+
+    @app.post("/api/v1/impact/analyze")
+    def impact_analyze(request: ImpactRequest):
+        from planguard.impact import analyze_impact
+
+        config = get_config()
+        queries = resolve_queries(config, None)
+        with get_store(config) as store:
+            record = analyze_impact(
+                config,
+                queries,
+                changed_files=request.changed_files,
+                changed_migration_files=request.migration_files,
+                base_ref=request.base_ref,
+                include_code=request.include_code,
+                store=store,
+                persist=request.persist,
+            )
+        return JSONResponse(content=record.model_dump(mode="json"))
 
     # ---- operations ------------------------------------------------------
     @app.post("/api/v1/analyze")

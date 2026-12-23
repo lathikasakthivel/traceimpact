@@ -14,14 +14,18 @@ Commands:
   analyze    Capture execution plans, measure queries and diagnose...
   baseline   List, save, inspect, export and import performance baselines.
   benchmark  Benchmark queries and (by default) store baselines.
+  check      PR / local check: benchmark affected queries, compare with...
   code       Find SQL in application code and link it to benchmarks,...
   compare    Compare current performance against a stored baseline.
   doctor     Check configuration, database connectivity, extensions and...
   gate       CI gate: benchmark, compare against a baseline, write...
+  impact     Analyse how schema/SQL/code changes affect queries (persistent, version-aware).
   index      Index intelligence: recommendations, redundancy detection...
-  init       Create a PlanGuard configuration in a project.
+  init       Create a tailored PlanGuard configuration by inspecting the...
   report     Generate a report from a stored benchmark run and/or...
+  scan       Inspect a project: frameworks, queries, migrations, seed data...
   serve      Start the local PlanGuard REST API (requires the 'api' extra).
+  verify     Evaluate whether a fix resolves a regression and what it costs...
   version    Print the PlanGuard version.
   workload   Profile query traffic with pg_stat_statements and replay...
 ```
@@ -35,14 +39,20 @@ Commands:
   current directory.
 - **Database URL precedence:** `--db URL` → `database.url` in the config →
   `PLANGUARD_DATABASE_URL` → `DATABASE_URL`.
+- **`.env`:** when the config is loaded, a `.env` file in the project directory
+  (or current directory when no config exists) is parsed before `${VAR}`
+  expansion. Existing environment variables always win; `.env` never overrides
+  them.
 - **Paths** in the config (`metadata.path`, `benchmarks.queries`,
   `migrations_dir`, `seed_script`, `code.roots`, report paths) are resolved
   relative to the directory containing the config file.
 - **Isolation:** commands that execute queries (`analyze`, `benchmark`,
-  `compare`, `gate`, `workload replay`, `index`) use the configured isolation
-  mode (`scratch` by default) unless `--no-isolation` is passed. Isolated runs
-  apply migrations and seed data automatically; non-isolated runs never mutate
-  the target database unless `benchmarks.setup_target: true`.
+  `compare`, `gate`, `check`, `verify`, `workload replay`, `index`) use the
+  configured isolation mode (`scratch` by default) unless `--no-isolation` is
+  passed. Isolated runs apply migrations and seed data automatically;
+  non-isolated runs never mutate the target database unless
+  `benchmarks.setup_target: true`. `verify` and `index test` additionally
+  require `--allow-external` for reversible fixes on a `none` target.
 - **Reports:** `--format` chooses `terminal`, `json`, `md`/`markdown` or
   `html`; `-o/--output` writes to a file (format inferred from the extension
   when `--format` is not given, otherwise from `--format`). With `--format
@@ -51,19 +61,59 @@ Commands:
 
 ---
 
+## `planguard scan`
+
+Read-only project discovery. It inspects manifests and file layout for
+frameworks/ORMs and migration tools, finds SQL query files, extracts SQL
+embedded in Python code, locates seed data and migration directories, and
+collects PostgreSQL URL candidates from the environment, `.env`, existing
+config, `alembic.ini`, Django settings and `docker-compose` files. It never
+executes application code and never modifies a database. Credentials are masked
+in human and JSON output.
+
+| Option | Description |
+|---|---|
+| `--dir DIRECTORY` | Project directory to inspect (default `.`). |
+| `--json` | Print discovery results as JSON. |
+| `--write-queries PATH` | Export SQL found in application code to this query file (e.g. `queries/discovered.sql`). |
+| `--check-db` | Probe the discovered PostgreSQL URL with a read-only connection. |
+| `--db URL` | Probe this database URL instead of the discovered one (implies a probe). |
+
+```bash
+planguard scan
+planguard scan --check-db
+planguard scan --write-queries queries/discovered.sql --json
+```
+
+Discovered frameworks include Django, Flask, FastAPI, SQLAlchemy, Alembic,
+Prisma, TypeORM, Sequelize, Knex, Drizzle, node-postgres, Rails and Go SQL
+projects; detection is advisory and does not restrict query discovery.
+
+---
+
 ## `planguard init`
 
-Create `planguard.yml`, a `.planguard/` directory and an example query file.
+Inspect the project (same discovery as `scan`) and generate a tailored
+`planguard.yml` with a commented configuration, plus queries:
+
+- if query files are discovered, they are referenced by `benchmarks.queries`;
+- otherwise SQL embedded in application code is exported to
+  `queries/discovered.sql` (disable with `--no-extract-queries`);
+- if no queries exist at all and `--example` is on (default), a small
+  `queries/example.sql` is created.
 
 | Option | Description |
 |---|---|
 | `--dir DIRECTORY` | Project directory (default `.`). |
-| `--database-url TEXT` | Write this URL into `planguard.yml`. |
-| `--force` | Overwrite an existing `planguard.yml`. |
-| `--example / --no-example` | Create `queries/example.sql` (default: yes). |
+| `--database-url TEXT` | Write this URL into `planguard.yml` (otherwise a discovered candidate or placeholder is used). |
+| `--force` | Overwrite an existing `planguard.yml`. Without `--database-url`, a stale URL from the old config is not carried over. |
+| `--example / --no-example` | Create `queries/example.sql` when no queries are discovered (default: yes). |
+| `--extract-queries / --no-extract-queries` | Export SQL found in application code when no query files exist (default: yes). |
+| `--check-db` | Probe the discovered PostgreSQL URL (read-only connection). |
 
 ```bash
 planguard init --database-url postgresql://postgres:postgres@localhost:5432/mydb
+planguard init --dir ./service --check-db --no-example
 ```
 
 The generated config contains commented defaults for every section; see
@@ -217,6 +267,204 @@ Failure policy:
 | `critical` | any finding classified `regression` or `error` has severity `critical`. |
 
 `compare` uses the same policy via its `--fail-on` option (default `none`).
+
+---
+
+## `planguard check`
+
+PR / local performance check. Unlike `gate` (which benchmarks the full
+configured workload), `check` uses the change-impact engine to benchmark only
+queries affected by changed migrations, SQL files or application code, then
+compares them against the target-branch baseline and reports like a PR check.
+
+Selection modes:
+
+- **changed** — changed files exist and the impact engine identified affected
+  queries; only those are benchmarked (baselines are filtered to them, so
+  unrelated baselines do not produce `missing` noise).
+- **none** — changed files exist but none can affect the configured queries;
+  no benchmarking runs and the command exits `0`.
+- **all** — no changed files were detected (clean checkout), `--all-queries`,
+  `--no-impact`, or `ci.changed_queries_only: false`; the full workload is
+  benchmarked.
+
+If a base ref is configured but not present locally (for example a shallow
+checkout), selection falls back to `all` and notes it; fetch the base branch
+(e.g. `fetch-depth: 0`) to enable changed-query selection.
+
+| Option | Description |
+|---|---|
+| `--config PATH` | Path to `planguard.yml`. |
+| `--db TEXT` | Database URL override. |
+| `--baseline TEXT` | Baseline label/id (default: `ci.baseline`). |
+| `--base TEXT` | Base git ref for change detection (default: PR base branch from context). |
+| `--fail-on [none\|warning\|critical]` | Failure policy. Default: `ci.fail_on`, then `thresholds.gate_fail_on`. |
+| `--queries PATH` | Query files/dirs/globs (repeatable). |
+| `--all-queries` | Benchmark all configured queries instead of changed-query selection. |
+| `--no-impact` | Skip schema/code impact analysis (implies benchmarking all queries). |
+| `--iterations` / `--warmup` / `--concurrency` | Benchmark overrides. |
+| `--dataset-sizes INTEGER` | Dataset sizes (repeatable). |
+| `--no-isolation` | Benchmark the target database directly. |
+| `--report-dir TEXT` | Directory for HTML/JSON/Markdown reports (default: project root). |
+| `--html / --no-html`, `--json / --no-json`, `--markdown / --no-markdown` | Toggle report formats (all on by default). |
+| `--publish / --no-publish` | Publish the GitHub Check run / PR comment when a provider is configured (default: on; no-op locally). |
+| `--format [terminal\|json]` | Console output format (default `terminal`). |
+| `-o, --output TEXT` | Write the JSON check summary to this file (`--format json`). |
+
+```bash
+planguard check --baseline main
+planguard check --base origin/main --fail-on critical
+planguard check --all-queries --no-publish --format json -o reports/check.json
+```
+
+Publishing:
+
+- Provider resolution comes from `ci.provider` (`auto` default): `github` when
+  a GitHub repository + token are present in the environment, otherwise
+  `local`; `none` disables publishing. Local runs print the Markdown summary
+  and never contact a network.
+- With the GitHub provider, `check` creates/updates a Check run named by
+  `ci.check_name` (`publish_check`) and posts/updates one PR comment marked
+  with `<!-- planguard:summary -->` (`publish_comment`) so repeated pushes do
+  not spam the PR. Requires `checks: write` and `pull-requests: write`.
+- The provider interface is provider-neutral (`planguard/ci/provider.py`);
+  GitLab or other CI providers can be added without changing `check`.
+
+The JSON summary (`--format json`) contains `ok`, `fail_on`, `baseline`,
+`context`, `selection` (mode, changed files, migration/SQL files, affected
+query ids, reasons, notes, impact id), `impact_id`, `pairs` (run id, dataset
+size, full comparison report), `reports`, `published` and `summary` (Markdown).
+
+Exit codes: `0` pass or nothing affected; `10` regressions exceed `fail_on`;
+`2/3/6/7/8` for configuration/connection/benchmark/isolation/storage errors
+(for example, no stored baselines match the selected queries).
+
+---
+
+## `planguard impact`
+
+Persistent, version-aware change-impact analysis. Reconstructs schema catalogs
+from ordered migrations, diffs previous vs current state, parses changed
+migrations/SQL and application code, and attributes them to configured queries.
+Records are stored in the SQLite store (`impacts`, `fix_candidates`,
+`verifications`) and have content-addressed ids tied to schema versions,
+commit, query fingerprints and changes.
+
+### `impact analyze`
+
+| Option | Description |
+|---|---|
+| `--config PATH` | Path to `planguard.yml`. |
+| `--base REF` | Base git ref to compare migrations and changed files against. |
+| `--migration PATH` | Changed migration file(s) to analyse (repeatable; overrides git detection). |
+| `--changed-file PATH` | Explicit changed file path(s) (repeatable; overrides git detection). |
+| `--queries PATH` | Query files/dirs/globs (repeatable). |
+| `--no-code` | Skip application-code attribution. |
+| `--no-save` | Do not persist the impact record. |
+| `--format [terminal\|json]` | Output format (default `terminal`). |
+| `-o, --output TEXT` | Write JSON output to a file. |
+
+Without explicit `--migration`/`--changed-file`, changed migrations are detected
+from git (base ref, `ci.baseline`, or working tree); if none are changed, the
+latest migration is analysed by default (use `impact analyze` with an explicit
+change set to avoid that). When `--changed-file` is supplied without a base ref
+or explicit migrations, only migrations in that change set are analysed.
+
+```bash
+planguard impact analyze --migration migrations/002_regression.sql
+planguard impact analyze --base origin/main --format json -o impact.json
+```
+
+Output includes: schema changes (operation, table, columns, index, prior
+definition, file/line, risk, reason), affected queries in priority order with
+reasons, affected tables/columns/indexes/constraints, source references,
+migration files, fix candidates, unaffected query ids and a summary.
+
+### `impact list`
+
+| Option | Description |
+|---|---|
+| `--config PATH` | Path to `planguard.yml`. |
+| `--limit INTEGER` | Maximum rows (default `20`). |
+| `--schema-version TEXT` | Filter by schema version. |
+| `--json` | Print JSON. |
+
+### `impact show IMPACT_ID`
+
+Show one record (`latest` accepted) with schema changes, affected queries and
+fix candidates. Options: `--config`, `--json`, `--no-sql` (hide candidate SQL).
+
+### `impact candidates [IMPACT_ID]`
+
+List fix candidates for a record (default `latest`) with kind, title, targets,
+rationale, SQL and status. Candidate kinds include `restore_index`,
+`create_index` and `analyze`; candidates are hypotheses, not applied changes.
+Options: `--config`, `--json`.
+
+### `impact delete IMPACT_ID`
+
+Delete a stored impact record together with its candidates and verifications.
+
+```bash
+planguard impact list
+planguard impact show latest
+planguard impact candidates latest --json
+planguard impact delete <impact-id>
+```
+
+---
+
+## `planguard verify`
+
+Counterfactual verification of a fix candidate or arbitrary fix SQL. Measures
+the target queries before the fix, applies the fix in an isolated database
+(`scratch`/`docker`), measures again, compares both states against the stored
+baseline, and reports whether the regression was resolved, whether new
+regressions were introduced, and the write/storage/concurrency costs.
+
+| Option | Description |
+|---|---|
+| `--config PATH` | Path to `planguard.yml`. |
+| `--db TEXT` | Database URL override. |
+| `--candidate ID` | Fix candidate id from `impact candidates`. |
+| `--impact ID` | Impact record id used to select target queries when no `--query` is given. |
+| `--sql TEXT` | Inline fix SQL to evaluate. |
+| `--file PATH` | SQL file containing the fix to evaluate. |
+| `--query ID` | Restrict verification to these query ids (repeatable). |
+| `--queries PATH` | Query files/dirs/globs (repeatable). |
+| `--baseline TEXT` | Baseline label/id to judge resolution against (default: `ci.baseline`). |
+| `--iterations` / `--warmup` | Benchmark overrides. |
+| `--concurrency INTEGER` | Run a concurrent load probe with this many workers (default `1` = off). |
+| `--write-sql TEXT` | Write statement (INSERT/UPDATE/DELETE) used to measure index write overhead. |
+| `--write-iterations INTEGER` | Write-measurement iterations (default `5`). |
+| `--allow-external` | Allow reversible `CREATE INDEX`/`ANALYZE` fixes on a non-isolated target; created indexes are dropped afterwards. |
+| `--no-save` | Do not persist the verification result. |
+| `--format [terminal\|json]` | Output format (default `terminal`). |
+| `-o, --output TEXT` | Write JSON output to a file. |
+
+Verdicts: `resolved`, `partially_resolved`, `not_resolved`, `worse`,
+`inconclusive`. The result includes per-query before/after latency, buffer and
+plan evidence, resolved/introduced flags, root-cause diagnosis, storage
+estimates (and actual `pg_relation_size` where available), write-cost notes,
+concurrency notes and trade-offs. Verification updates the candidate status in
+the store (`verified_resolved`, `verified_partially_resolved`,
+`verified_not_resolved`, `verified_worse`, `inconclusive`).
+
+Safety: in isolated modes the throw-away database is prepared from migrations
+and seed and the fix runs only there. In `isolation.mode: none` the command
+refuses to touch the target unless `--allow-external` is passed, and then only
+accepts reversible `CREATE INDEX`/`ANALYZE` statements; it refuses
+`CREATE INDEX ... IF NOT EXISTS` when the index already exists, and drops
+indexes it created afterwards.
+
+Exit codes: `0` for `resolved`/`inconclusive`; `10` for
+`partially_resolved`/`not_resolved`/`worse`; `2/3/6/7/8` for errors.
+
+```bash
+planguard verify --candidate <candidate-id>
+planguard verify --file migrations/003_fix.sql
+planguard verify --impact latest --query order_history#1 --write-sql "INSERT INTO orders (customer_id, status, total) VALUES (1, 'paid', 10.0)" --concurrency 4
+```
 
 ---
 
@@ -529,5 +777,5 @@ Print the PlanGuard version (`planguard --version` / `-V` also works).
 | `6` | Benchmark error |
 | `7` | Isolation error (scratch database / Docker) |
 | `8` | Metadata store error |
-| `10` | Performance gate failed (`RegressionDetected`) |
+| `10` | Performance gate/check/verify failed (`RegressionDetected`) |
 | `130` | Interrupted (Ctrl-C) |

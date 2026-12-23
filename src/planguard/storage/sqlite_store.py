@@ -19,6 +19,11 @@ from typing import Any, Iterator, Optional
 from planguard.errors import StorageError
 from planguard.models.baseline import Baseline, BaselineSummary
 from planguard.models.benchmark import BenchmarkRun
+from planguard.models.impact import (
+    FixCandidate,
+    ImpactRecord,
+    VerificationResult,
+)
 from planguard.models.regression import ComparisonReport
 from planguard.storage.ids import baseline_from_metrics, compute_baseline_id
 
@@ -86,6 +91,55 @@ CREATE TABLE IF NOT EXISTS reports (
     path TEXT,
     metadata TEXT
 );
+
+CREATE TABLE IF NOT EXISTS impacts (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    project TEXT,
+    environment TEXT,
+    git_commit TEXT,
+    git_branch TEXT,
+    base_ref TEXT,
+    head_ref TEXT,
+    schema_version TEXT,
+    previous_schema_version TEXT,
+    affected_count INTEGER,
+    summary TEXT,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_impacts_schema_version ON impacts(schema_version);
+CREATE INDEX IF NOT EXISTS idx_impacts_created_at ON impacts(created_at);
+
+CREATE TABLE IF NOT EXISTS fix_candidates (
+    id TEXT PRIMARY KEY,
+    impact_id TEXT,
+    kind TEXT,
+    title TEXT,
+    status TEXT,
+    target_queries TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fix_candidates_impact ON fix_candidates(impact_id);
+
+CREATE TABLE IF NOT EXISTS verifications (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    project TEXT,
+    impact_id TEXT,
+    fix_candidate_id TEXT,
+    verdict TEXT,
+    resolved INTEGER,
+    environment TEXT,
+    isolation_mode TEXT,
+    git_commit TEXT,
+    schema_version_before TEXT,
+    schema_version_after TEXT,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_verifications_impact ON verifications(impact_id);
+CREATE INDEX IF NOT EXISTS idx_verifications_created_at ON verifications(created_at);
 """
 
 
@@ -469,6 +523,258 @@ class SQLiteStore:
             "SELECT id, created_at, kind, format, path FROM reports ORDER BY created_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- change impact & verification -------------------------------------
+    def save_impact(self, record: ImpactRecord) -> ImpactRecord:
+        """Persist an impact analysis (and its fix candidates).
+
+        Impact records are append-only per change set/schema version: the same
+        schema version and query set yields a stable record id when supplied,
+        otherwise a fresh id is generated. Re-saving the same id updates it.
+        """
+        if not record.id:
+            record.id = uuid.uuid4().hex[:12]
+        created = record.created_at.isoformat()
+        affected_count = len(record.affected_queries)
+        with self._tx() as cur:
+            now = _now()
+            for index, candidate in enumerate(record.fix_candidates):
+                if not candidate.id:
+                    candidate.id = f"{record.id}-fix{index + 1}"
+                existing = cur.execute(
+                    "SELECT status, data FROM fix_candidates WHERE id = ?", (candidate.id,)
+                ).fetchone()
+                if existing is not None:
+                    try:
+                        previous = FixCandidate.model_validate(json.loads(existing["data"]))
+                    except Exception:
+                        previous = None
+                    if previous is not None and previous.status != "proposed":
+                        # Re-analysing the same change set must not forget that a
+                        # candidate has already been verified.
+                        candidate.status = previous.status
+                        candidate.verification_id = previous.verification_id
+            payload = record.model_dump(mode="json")
+            cur.execute(
+                """
+                INSERT OR REPLACE INTO impacts (
+                    id, created_at, project, environment, git_commit, git_branch,
+                    base_ref, head_ref, schema_version, previous_schema_version,
+                    affected_count, summary, data
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.id,
+                    created,
+                    record.project,
+                    record.environment,
+                    record.git_commit,
+                    record.git_branch,
+                    record.base_ref,
+                    record.head_ref,
+                    record.schema_version,
+                    record.previous_schema_version,
+                    affected_count,
+                    record.summary,
+                    json.dumps(payload),
+                ),
+            )
+            for candidate in record.fix_candidates:
+                cur.execute(
+                    """
+                    INSERT OR REPLACE INTO fix_candidates (
+                        id, impact_id, kind, title, status, target_queries, created_at, updated_at, data
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        candidate.id,
+                        record.id,
+                        candidate.kind,
+                        candidate.title,
+                        candidate.status,
+                        json.dumps(candidate.target_queries),
+                        created,
+                        now,
+                        json.dumps(candidate.model_dump(mode="json")),
+                    ),
+                )
+        return record
+
+    def get_impact(self, impact_id: str) -> Optional[ImpactRecord]:
+        row = self._conn.execute("SELECT data FROM impacts WHERE id = ?", (impact_id,)).fetchone()
+        if row is None:
+            return None
+        record = ImpactRecord.model_validate(json.loads(row["data"]))
+        # Candidate verification state lives in fix_candidates and may change
+        # after the impact record was written; overlay the latest status.
+        for candidate in record.fix_candidates:
+            current = self._conn.execute(
+                "SELECT status, data FROM fix_candidates WHERE id = ?",
+                (candidate.id,),
+            ).fetchone()
+            if current is None:
+                continue
+            candidate.status = current["status"]
+            try:
+                candidate.verification_id = FixCandidate.model_validate(
+                    json.loads(current["data"])
+                ).verification_id
+            except Exception:
+                pass
+        return record
+
+    def list_impacts(
+        self,
+        *,
+        project: Optional[str] = None,
+        schema_version: Optional[str] = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT id, created_at, project, environment, git_commit, git_branch, base_ref, head_ref, "
+            "schema_version, previous_schema_version, affected_count, summary FROM impacts"
+        )
+        where: list[str] = []
+        params: list[Any] = []
+        if project:
+            where.append("project = ?")
+            params.append(project)
+        if schema_version:
+            where.append("schema_version = ?")
+            params.append(schema_version)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def latest_impact(self) -> Optional[ImpactRecord]:
+        rows = self.list_impacts(limit=1)
+        if not rows:
+            return None
+        return self.get_impact(rows[0]["id"])
+
+    def delete_impact(self, impact_id: str) -> bool:
+        with self._tx() as cur:
+            cur.execute("DELETE FROM fix_candidates WHERE impact_id = ?", (impact_id,))
+            cur.execute("DELETE FROM verifications WHERE impact_id = ?", (impact_id,))
+            cur.execute("DELETE FROM impacts WHERE id = ?", (impact_id,))
+            return cur.rowcount > 0
+
+    def get_fix_candidate(self, candidate_id: str) -> Optional[FixCandidate]:
+        row = self._conn.execute("SELECT data FROM fix_candidates WHERE id = ?", (candidate_id,)).fetchone()
+        if row is None:
+            return None
+        return FixCandidate.model_validate(json.loads(row["data"]))
+
+    def list_fix_candidates(self, impact_id: Optional[str] = None) -> list[FixCandidate]:
+        if impact_id:
+            rows = self._conn.execute(
+                "SELECT data FROM fix_candidates WHERE impact_id = ? ORDER BY id", (impact_id,)
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT data FROM fix_candidates ORDER BY updated_at DESC").fetchall()
+        return [FixCandidate.model_validate(json.loads(r["data"])) for r in rows]
+
+    def save_verification(self, result: VerificationResult) -> VerificationResult:
+        if not result.id:
+            result.id = uuid.uuid4().hex[:12]
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT OR REPLACE INTO verifications (
+                    id, created_at, project, impact_id, fix_candidate_id, verdict, resolved,
+                    environment, isolation_mode, git_commit, schema_version_before,
+                    schema_version_after, data
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    result.id,
+                    result.created_at.isoformat(),
+                    result.project,
+                    result.impact_id,
+                    result.fix_candidate_id,
+                    result.verdict,
+                    1 if result.resolved else 0,
+                    result.environment,
+                    result.isolation_mode,
+                    result.git_commit,
+                    result.schema_version_before,
+                    result.schema_version_after,
+                    result.model_dump_json(),
+                ),
+            )
+            if result.fix_candidate_id:
+                status = {
+                    "resolved": "verified_resolved",
+                    "partially_resolved": "verified_partially_resolved",
+                    "not_resolved": "verified_not_resolved",
+                    "worse": "verified_worse",
+                    "inconclusive": "inconclusive",
+                }.get(result.verdict, "inconclusive")
+                row = cur.execute(
+                    "SELECT data FROM fix_candidates WHERE id = ?", (result.fix_candidate_id,)
+                ).fetchone()
+                if row is not None:
+                    candidate = FixCandidate.model_validate(json.loads(row["data"]))
+                    candidate.status = status
+                    candidate.verification_id = result.id
+                    cur.execute(
+                        "UPDATE fix_candidates SET status = ?, updated_at = ?, data = ? WHERE id = ?",
+                        (status, _now(), json.dumps(candidate.model_dump(mode="json")), candidate.id),
+                    )
+        return result
+
+    def get_verification(self, verification_id: str) -> Optional[VerificationResult]:
+        row = self._conn.execute(
+            "SELECT data FROM verifications WHERE id = ?", (verification_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return VerificationResult.model_validate(json.loads(row["data"]))
+
+    def list_verifications(
+        self,
+        *,
+        impact_id: Optional[str] = None,
+        fix_candidate_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT id, created_at, project, impact_id, fix_candidate_id, verdict, resolved, "
+            "environment, isolation_mode, git_commit, schema_version_before, schema_version_after "
+            "FROM verifications"
+        )
+        where: list[str] = []
+        params: list[Any] = []
+        if impact_id:
+            where.append("impact_id = ?")
+            params.append(impact_id)
+        if fix_candidate_id:
+            where.append("fix_candidate_id = ?")
+            params.append(fix_candidate_id)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        rows = self._conn.execute(sql, params).fetchall()
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["resolved"] = bool(item["resolved"])
+            results.append(item)
+        return results
+
+    def impact_stats(self) -> dict[str, int]:
+        def count(table: str) -> int:
+            return int(self._conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"])
+
+        return {
+            "impacts": count("impacts"),
+            "fix_candidates": count("fix_candidates"),
+            "verifications": count("verifications"),
+        }
 
     def stats(self) -> dict[str, int]:
         def count(table: str) -> int:

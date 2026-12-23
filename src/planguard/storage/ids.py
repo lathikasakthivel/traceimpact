@@ -40,6 +40,31 @@ def compute_baseline_id(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def compute_impact_id(
+    *,
+    schema_version: str,
+    previous_schema_version: Optional[str],
+    git_commit: Optional[str],
+    query_fingerprints: list[str],
+    changes: list[str],
+) -> str:
+    """Content-addressed id for a change-impact analysis.
+
+    Re-analysing the same schema version / change set / query workload yields
+    the same id, so persistence is idempotent and version history is stable.
+    """
+    payload = "|".join(
+        [
+            schema_version or "",
+            previous_schema_version or "",
+            git_commit or "",
+            ",".join(sorted(query_fingerprints)),
+            ",".join(sorted(changes)),
+        ]
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 def baseline_from_metrics(metrics: QueryMetrics, run: BenchmarkRun, *, label: Optional[str] = None) -> Baseline:
     """Build a :class:`Baseline` from a benchmarked query."""
     plan_fingerprint = metrics.plan.plan_fingerprint() if metrics.plan is not None else None

@@ -7,12 +7,16 @@ column, the graph identifies which benchmark queries must be re-measured.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 import sqlglot
 from sqlglot import exp
 
-from planguard.sql.parser import DEFAULT_DIALECT, parse_sql
+from planguard.sql.parser import DEFAULT_DIALECT, parse_sql, quiet_sqlglot, split_sql_statements
+
+_ADD_CONSTRAINT_TYPES = tuple(t for t in (getattr(exp, "AddConstraint", None),) if isinstance(t, type))
+_RENAME_COLUMN_TYPES = tuple(t for t in (getattr(exp, "RenameColumn", None),) if isinstance(t, type))
+_ALTER_RENAME_TYPES = tuple(t for t in (getattr(exp, "AlterRename", None),) if isinstance(t, type))
 
 
 @dataclass
@@ -30,11 +34,15 @@ class QueryDependencies:
 class SchemaChange:
     """A schema change parsed from migration SQL."""
 
-    operation: str  # create_table | alter_table | drop_table | create_index | drop_index
+    # create_table | alter_table | drop_table | create_index | drop_index |
+    # add_constraint | drop_constraint | rename_column | rename_table
+    operation: str
     table: Optional[str] = None
     columns: set[str] = field(default_factory=set)
     index: Optional[str] = None
     raw: str = ""
+    constraints: set[str] = field(default_factory=set)
+    details: dict[str, Any] = field(default_factory=dict)
 
 
 class DependencyGraph:
@@ -171,13 +179,74 @@ def extract_dependencies(query_id: str, sql: str, dialect: str = DEFAULT_DIALECT
 # ---------------------------------------------------------------------------
 
 
-def parse_schema_changes(sql_text: str, dialect: str = DEFAULT_DIALECT) -> list[SchemaChange]:
-    """Extract schema changes (tables/columns/indexes) from migration SQL."""
-    changes: list[SchemaChange] = []
+def _parse_trees(sql_text: str, dialect: str) -> list[exp.Expression]:
+    """Parse SQL into ASTs, falling back to per-statement parsing.
+
+    A single unsupported statement should not hide the rest of a migration
+    file, so if batch parsing fails we split the script ourselves and parse
+    each statement independently.
+    """
     try:
-        trees = sqlglot.parse(sql_text, read=dialect)
+        with quiet_sqlglot():
+            return [tree for tree in sqlglot.parse(sql_text, read=dialect) if tree is not None]
     except Exception:
-        return changes
+        pass
+    trees: list[exp.Expression] = []
+    try:
+        statements = split_sql_statements(sql_text)
+    except Exception:
+        return trees
+    for statement in statements:
+        try:
+            with quiet_sqlglot():
+                tree = sqlglot.parse_one(statement.sql, read=dialect)
+        except Exception:
+            continue
+        if tree is not None:
+            trees.append(tree)
+    return trees
+
+
+def _constraint_label(constraint: exp.Expression) -> Optional[str]:
+    """Human-readable name/kind for a table or column constraint expression."""
+    if isinstance(constraint, exp.Constraint):
+        name = constraint.this.name if isinstance(constraint.this, exp.Identifier) else str(constraint.this or "")
+        if name:
+            return _normalize_ident(name)
+        inner = constraint.expressions[0] if constraint.expressions else None
+        return _constraint_kind(inner) if inner is not None else "constraint"
+    return _constraint_kind(constraint)
+
+
+def _constraint_kind(expr: exp.Expression) -> Optional[str]:
+    if isinstance(expr, exp.PrimaryKey):
+        return "primary_key"
+    if isinstance(expr, exp.UniqueColumnConstraint):
+        return "unique"
+    if isinstance(expr, exp.ForeignKey):
+        return "foreign_key"
+    if isinstance(expr, exp.Reference):
+        return "foreign_key"
+    if isinstance(expr, exp.CheckColumnConstraint):
+        return "check"
+    if isinstance(expr, exp.PrimaryKeyColumnConstraint):
+        return "primary_key"
+    if isinstance(expr, exp.NotNullColumnConstraint):
+        return "not_null"
+    name = type(expr).__name__
+    if name.endswith("ColumnConstraint"):
+        name = name[: -len("ColumnConstraint")]
+    elif name.endswith("Constraint"):
+        name = name[: -len("Constraint")]
+    import re as _re
+
+    return _re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower() or None
+
+
+def parse_schema_changes(sql_text: str, dialect: str = DEFAULT_DIALECT) -> list[SchemaChange]:
+    """Extract schema changes (tables/columns/indexes/constraints) from migration SQL."""
+    changes: list[SchemaChange] = []
+    trees = _parse_trees(sql_text, dialect)
 
     for tree in trees:
         if tree is None:
@@ -189,12 +258,25 @@ def parse_schema_changes(sql_text: str, dialect: str = DEFAULT_DIALECT) -> list[
                 table_name = None
                 index_name = None
                 columns = set()
+                details: dict[str, Any] = {
+                    "unique": bool(tree.args.get("unique")),
+                    "if_not_exists": bool(tree.args.get("exists")),
+                }
                 if isinstance(index_expr, exp.Index):
                     index_name = _normalize_ident(index_expr.name) if index_expr.name else None
                     table_expr = index_expr.args.get("table")
                     if isinstance(table_expr, exp.Table) and table_expr.name:
                         table_name = _normalize_ident(table_expr.name)
                     columns = _index_columns(index_expr)
+                    details["index_columns_ordered"] = _index_columns_ordered(index_expr)
+                    params = index_expr.args.get("params")
+                    if isinstance(params, exp.IndexParameters):
+                        using = params.args.get("using")
+                        if using is not None:
+                            details["using"] = str(using.name or using.sql(dialect=dialect)).lower()
+                        where = params.args.get("where")
+                        if where is not None:
+                            details["where"] = where.sql(dialect=dialect)
                 changes.append(
                     SchemaChange(
                         "create_index",
@@ -202,6 +284,7 @@ def parse_schema_changes(sql_text: str, dialect: str = DEFAULT_DIALECT) -> list[
                         columns,
                         index=index_name,
                         raw=tree.sql(dialect=dialect),
+                        details=details,
                     )
                 )
                 continue
@@ -209,28 +292,140 @@ def parse_schema_changes(sql_text: str, dialect: str = DEFAULT_DIALECT) -> list[
             table_expr = tree.this
             table_name = None
             columns = set()
+            column_types: dict[str, str] = {}
+            constraints: set[str] = set()
             if isinstance(table_expr, exp.Schema):
                 table_name = _normalize_ident(table_expr.this.name) if isinstance(table_expr.this, exp.Table) else None
                 for col_def in table_expr.expressions:
                     if isinstance(col_def, exp.ColumnDef):
-                        columns.add(_normalize_ident(col_def.name))
+                        col_name = _normalize_ident(col_def.name)
+                        columns.add(col_name)
+                        dtype = col_def.args.get("kind")
+                        if dtype is not None:
+                            column_types[col_name] = dtype.sql(dialect=dialect) if isinstance(dtype, exp.Expression) else str(dtype)
+                        for constraint in col_def.constraints:
+                            label = _constraint_label(constraint)
+                            if label:
+                                constraints.add(label)
+                    elif isinstance(col_def, exp.Expression):
+                        label = _constraint_label(col_def)
+                        if label:
+                            constraints.add(label)
             elif isinstance(table_expr, exp.Table):
                 table_name = _normalize_ident(table_expr.name)
             if kind == "TABLE":
-                changes.append(SchemaChange("create_table", table_name, columns, raw=tree.sql(dialect=dialect)))
+                changes.append(
+                    SchemaChange(
+                        "create_table",
+                        table_name,
+                        columns,
+                        raw=tree.sql(dialect=dialect),
+                        constraints=constraints,
+                        details={"if_not_exists": bool(tree.args.get("exists")), "column_types": column_types},
+                    )
+                )
         elif isinstance(tree, exp.Alter):
             table_name = _normalize_ident(tree.this.name) if isinstance(tree.this, exp.Table) else None
             columns = set()
+            constraints = set()
+            details = {
+                "added_columns": [],
+                "added_column_types": {},
+                "dropped_columns": [],
+                "type_changes": {},
+                "added_constraints": [],
+                "dropped_constraints": [],
+            }
+            extra_changes: list[SchemaChange] = []
             for action in tree.args.get("actions", []):
                 if isinstance(action, exp.ColumnDef):
-                    columns.add(_normalize_ident(action.name))
+                    col = _normalize_ident(action.name)
+                    columns.add(col)
+                    details["added_columns"].append(col)
+                    dtype = action.args.get("kind")
+                    if dtype is not None:
+                        details["added_column_types"][col] = (
+                            dtype.sql(dialect=dialect) if isinstance(dtype, exp.Expression) else str(dtype)
+                        )
                 elif isinstance(action, exp.AlterColumn):
-                    columns.add(_normalize_ident(action.name))
-                elif isinstance(action, exp.Drop) and (action.args.get("kind") or "").upper() == "COLUMN":
-                    for target in action.args.get("tables") or []:
-                        if isinstance(target, (exp.Column, exp.Table)) and target.name:
-                            columns.add(_normalize_ident(target.name))
-            changes.append(SchemaChange("alter_table", table_name, columns, raw=tree.sql(dialect=dialect)))
+                    col = _normalize_ident(action.name)
+                    columns.add(col)
+                    dtype = action.args.get("dtype")
+                    if dtype not in (None, False):
+                        details["type_changes"][col] = dtype.sql(dialect=dialect) if isinstance(dtype, exp.Expression) else str(dtype)
+                elif isinstance(action, _ADD_CONSTRAINT_TYPES):
+                    for constraint in action.expressions:
+                        label = _constraint_label(constraint) or "constraint"
+                        constraints.add(label)
+                        details["added_constraints"].append(label)
+                        constraint_columns = {
+                            _normalize_ident(col.name) for col in constraint.find_all(exp.Column) if col.name
+                        }
+                        columns |= constraint_columns
+                        extra_changes.append(
+                            SchemaChange(
+                                "add_constraint",
+                                table_name,
+                                constraint_columns,
+                                raw=action.sql(dialect=dialect),
+                                constraints={label},
+                            )
+                        )
+                elif isinstance(action, exp.Drop):
+                    action_kind = (action.args.get("kind") or "").upper()
+                    targets = [t for t in (action.args.get("tables") or []) if isinstance(t, (exp.Column, exp.Table)) and t.name]
+                    if isinstance(action.this, (exp.Column, exp.Table)) and action.this.name:
+                        targets.append(action.this)
+                    for target in targets:
+                        name = _normalize_ident(target.name)
+                        if action_kind == "COLUMN":
+                            columns.add(name)
+                            details["dropped_columns"].append(name)
+                        elif "CONSTRAINT" in action_kind:
+                            constraints.add(name)
+                            details["dropped_constraints"].append(name)
+                            extra_changes.append(
+                                SchemaChange(
+                                    "drop_constraint",
+                                    table_name,
+                                    raw=action.sql(dialect=dialect),
+                                    constraints={name},
+                                )
+                            )
+                elif isinstance(action, _RENAME_COLUMN_TYPES):
+                    old = _normalize_ident(action.this.name) if action.this is not None else ""
+                    new = _normalize_ident(action.args["to"].name) if action.args.get("to") is not None else ""
+                    extra_changes.append(
+                        SchemaChange(
+                            "rename_column",
+                            table_name,
+                            columns={old} if old else set(),
+                            raw=action.sql(dialect=dialect),
+                            details={"to": new},
+                        )
+                    )
+                elif isinstance(action, _ALTER_RENAME_TYPES):
+                    new_table = _normalize_ident(action.this.name) if isinstance(action.this, exp.Table) else ""
+                    extra_changes.append(
+                        SchemaChange(
+                            "rename_table",
+                            table_name,
+                            raw=action.sql(dialect=dialect),
+                            details={"to": new_table},
+                        )
+                    )
+            if columns or constraints or not extra_changes:
+                changes.append(
+                    SchemaChange(
+                        "alter_table",
+                        table_name,
+                        columns,
+                        raw=tree.sql(dialect=dialect),
+                        constraints=constraints,
+                        details=details,
+                    )
+                )
+            changes.extend(extra_changes)
         elif isinstance(tree, exp.Drop):
             kind = (tree.args.get("kind") or "").upper()
             targets = [t for t in (tree.args.get("tables") or []) if isinstance(t, exp.Table) and t.name]
@@ -250,14 +445,21 @@ def parse_schema_changes(sql_text: str, dialect: str = DEFAULT_DIALECT) -> list[
 
 def _index_columns(index_expr: exp.Index) -> set[str]:
     """Extract plain column names from a ``CREATE INDEX`` definition."""
-    columns: set[str] = set()
+    return set(_index_columns_ordered(index_expr))
+
+
+def _index_columns_ordered(index_expr: exp.Index) -> list[str]:
+    """Extract index columns in declaration order (plain column names)."""
+    columns: list[str] = []
     params = index_expr.args.get("params")
     raw_columns = params.args.get("columns") if isinstance(params, exp.IndexParameters) else None
     for ordered in raw_columns or []:
         expr = ordered.this if isinstance(ordered, exp.Ordered) else ordered
         column = expr.find(exp.Column) if isinstance(expr, exp.Expression) else None
         if column is not None and column.name:
-            columns.add(_normalize_ident(column.name))
+            name = _normalize_ident(column.name)
+            if name not in columns:
+                columns.append(name)
     return columns
 
 
