@@ -10,7 +10,8 @@ planguard check --config planguard.yml --baseline main
   3. benchmark those queries (isolated scratch database by default)
   4. compare against the target-branch baseline
   5. write HTML / JSON / Markdown reports, publish a GitHub Check run and an
-     idempotent PR summary comment (or print the summary locally)
+     idempotent PR summary comment, or a GitLab commit status and an idempotent
+     MR note (or print the summary locally)
   6. exit 0 when the policy passes (or nothing is affected), exit 10 on regression
 
 planguard gate --config planguard.yml --baseline main
@@ -24,7 +25,8 @@ planguard gate --config planguard.yml --baseline main
 remains available for full-workload gating. Everything below is a thin wrapper
 around these commands. There is no hosted service, no account and no code
 upload: the pipeline runs PlanGuard locally on the CI runner, and only the
-Check/comment metadata is sent to the GitHub API when a token is available.
+Check/comment or commit-status/note metadata is sent to the GitHub or GitLab API
+when a token is available.
 
 ---
 
@@ -35,18 +37,19 @@ with the change-impact engine:
 
 | Step | What happens |
 |---|---|
-| **Context** | Detects GitHub Actions/PR context (`GITHUB_*`, event payload, token), or runs in `local` mode. `--base`/`PLANGUARD_BASE_REF` overrides the base ref; `ci.provider` can force `github`, `local` or `none`. |
+| **Context** | Detects GitHub Actions/PR context (`GITHUB_*`, event payload, token) or GitLab CI/MR context (`CI_*`, `GITLAB_CI`, MR IID/base branch), or runs in `local` mode. `--base`/`PLANGUARD_BASE_REF` overrides the base ref; `ci.provider` can force `github`, `gitlab`, `local` or `none`. |
 | **Change selection** | Changed files are taken from the merge-base with the base ref plus uncommitted/untracked files. Migrations are diffed as versioned schema catalogs; changed SQL files and changed Python application code are attributed to queries. Only affected queries are benchmarked. |
 | **No changes** | If no changed files are detected (clean checkout) or `--all-queries` / `--no-impact` / `ci.changed_queries_only: false` is set, the full workload is benchmarked. If changes exist but none affect configured queries, nothing is benchmarked and the check passes (`0`). |
 | **Baseline** | `--baseline` or `ci.baseline` resolves against the store; baselines are filtered to the selected queries so unrelated baselines do not appear as `missing`. If no baseline matches, the check exits `8` with a hint to capture one on the base branch. |
 | **Impact record** | The impact analysis is persisted in the metadata store (unless there is nothing to report in all-queries mode) and its id appears in the JSON summary. |
-| **Reporting** | HTML/JSON/Markdown reports are written before the exit code is raised. In GitHub, a Check run (`ci.check_name`) is created/updated and one PR comment is created or updated in place using the marker `<!-- planguard:summary -->`. |
+| **Reporting** | HTML/JSON/Markdown reports are written before the exit code is raised. In GitHub, a Check run (`ci.check_name`) is created/updated and one PR comment is created or updated in place using the marker `<!-- planguard:summary -->`. In GitLab, a commit status (`ci.check_name`) is posted for the pipeline commit and one merge-request note with the same marker is created or updated in place. |
 | **Exit** | Same stable codes as `gate`: `0` pass/nothing affected, `10` regressions exceed `fail_on`, `2/3/6/7/8` for configuration/connection/benchmark/isolation/storage errors. |
 
 The provider layer lives in `src/planguard/ci/` (`context.py`, `provider.py`,
-`github.py`, `summary.py`) and is provider-neutral. GitHub is implemented today
-with stdlib `urllib` (no extra dependency); future GitLab or other providers
-can implement the same `publish_check` / `publish_comment` interface.
+`github.py`, `gitlab.py`, `http.py`, `summary.py`) and is provider-neutral.
+GitHub and GitLab are implemented with stdlib `urllib` (no extra dependency)
+through the shared transport in `http.py`; future providers can implement the
+same `publish_check` / `publish_comment` interface.
 
 Local simulation of a PR (useful before pushing):
 
@@ -201,8 +204,9 @@ jobs:
         with:
           fetch-depth: 0   # full history so changed-query selection can find the base branch
 
-      # Until PlanGuard is published on PyPI, check out this repository next to
-      # your project so the composite action can install itself from source.
+      # The composite action installs PlanGuard from its own checkout
+      # ($GITHUB_ACTION_PATH), so check this repository out next to your
+      # project. (The reusable workflow's install-spec can use PyPI instead.)
       - name: Check out PlanGuard
         uses: actions/checkout@v4
         with:
@@ -295,7 +299,7 @@ and PR comment using the workflow token.
 | `baseline-file` | `""` | Optional baseline JSON export to import first. |
 | `fail-on` | `""` | `none`/`warning`/`critical`; empty uses config (`ci.fail_on` → `thresholds.gate_fail_on`). |
 | `database-url` | `postgresql://postgres:postgres@localhost:5432/postgres` | URL of the service container, or your own database. |
-| `install-spec` | `planguard` | pip install target for PlanGuard. Use a git URL until a PyPI release exists. |
+| `install-spec` | `planguard` | pip install target for PlanGuard. The default resolves from PyPI once a release is published; use a git URL or checkout path until then. |
 | `python-version` | `3.12` | Python version. |
 | `postgres-image` | `postgres:16` | Service container image. |
 | `working-directory` | `.` | Directory containing the config file. |
@@ -333,12 +337,14 @@ requests:
 ## GitLab CI
 
 GitLab's `services:` feature gives the job a PostgreSQL container reachable at
-the service alias. Install PlanGuard from a checkout or a git URL and run the
-same `check` (PR-aware) or `gate` (full workload) command. `planguard check`
-works without a GitHub token in `local` provider mode: it selects changed
-queries using git, prints the Markdown summary and writes reports as artifacts.
-GitLab merge-request publishing is not implemented yet; use the report artifact
-or a job-summary bridge until a GitLab provider is added to `planguard/ci/`.
+the service alias. Install PlanGuard from a checkout, a git URL or PyPI and run
+the same `check` (merge-request-aware) or `gate` (full workload) command.
+`planguard check` detects GitLab CI context from the runner variables and, when
+a token is available (`PLANGUARD_GITLAB_TOKEN`, `GITLAB_TOKEN` or `GL_TOKEN`),
+posts a **commit status** for the pipeline commit (`ci.check_name`) and creates
+or updates one **merge-request note** containing `<!-- planguard:summary -->`.
+Without a token it falls back to `local` mode: it selects changed queries using
+git, prints the Markdown summary and writes reports as artifacts.
 
 ```yaml
 stages:
@@ -356,13 +362,16 @@ performance:
     POSTGRES_DB: postgres
     PLANGUARD_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/postgres
     PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    # Masked/protected project or group access token with `api` scope.
+    # Leave unset to run in local mode (reports only, no MR note/status).
+    PLANGUARD_GITLAB_TOKEN: "$PLANGUARD_GITLAB_TOKEN"
   cache:
     key: pip
     paths:
       - .cache/pip
   before_script:
     - python -m pip install --upgrade pip
-    - python -m pip install "planguard @ git+https://github.com/<owner>/planguard@main"
+    - python -m pip install planguard
     - planguard --version
   script:
     - planguard doctor
@@ -370,8 +379,8 @@ performance:
       if [ -f .planguard-baselines/main.json ]; then
         planguard baseline import .planguard-baselines/main.json --label main --replace-label
       fi
-    # PR-aware check: PLANGUARD_BASE_REF tells PlanGuard which ref to diff against.
-    - planguard check --baseline main --base "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-main}" --report-dir reports --no-publish
+    # Merge-request-aware check: base branch/ref comes from CI_MERGE_REQUEST_TARGET_BRANCH_NAME.
+    - planguard check --baseline main --base "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-main}" --report-dir reports
   artifacts:
     when: always
     paths:
@@ -380,10 +389,23 @@ performance:
   # Exit code 10 (regression detected) fails the job.
 ```
 
+Run the job in a merge-request pipeline (`workflow:rules` / `rules: if:
+$CI_PIPELINE_SOURCE == "merge_request_event"` or a branch pipeline with an open
+MR). `CI_MERGE_REQUEST_IID` is required for the MR note; the commit status is
+posted even without it (for the pipeline commit). Required runner variables for
+publishing are `CI_PROJECT_ID` or `CI_PROJECT_PATH`, `CI_COMMIT_SHA` and
+`CI_API_V4_URL` (all provided by GitLab). `CI_JOB_TOKEN` is not used because it
+cannot create project commit statuses or MR notes; use a project/group access
+token with `api` scope stored as a masked CI variable, and keep it off
+untrusted fork pipelines.
+
 Notes:
 
+- The status appears on the commit and in the merge-request widget; the
+  idempotent MR note is updated in place on later pushes.
 - If you vendor PlanGuard next to the application (or use a submodule),
   replace the pip line with `python -m pip install "$CI_PROJECT_DIR/planguard"`.
+  Until the first PyPI release is published, use a git URL or checkout path.
 - Without a committed baseline file, run `planguard benchmark --label main`
   first on the default branch (or in an earlier job) and persist
   `.planguard/` via `cache:` or artifacts.
@@ -402,7 +424,7 @@ Notes:
 The recipe is the same everywhere:
 
 ```bash
-python -m pip install "planguard @ git+https://github.com/<owner>/planguard@main"
+python -m pip install planguard   # or a git URL / checkout until released on PyPI
 
 # Optional: restore baselines exported from main
 planguard baseline import baselines/main.json --label main --replace-label
@@ -506,9 +528,10 @@ impact id, comparison pairs, publish results, Markdown summary).
 ## Security and secrets
 
 - PlanGuard never uploads source code, SQL or reports by itself; reports stay
-  in the runner's workspace. In `check` mode with the GitHub provider, only
-  the Check run and PR summary (counts, query names, metrics and report
-  references) are sent to the GitHub API using the workflow token.
+  in the runner's workspace. In `check` mode with the GitHub or GitLab
+  provider, only the Check run/commit status and PR/MR summary (counts, query
+  names, metrics and report references) are sent to the API using the
+  configured token.
 - Database URLs can contain passwords. Prefer the CI secret store and
   `PLANGUARD_DATABASE_URL` or the action's `database-url` input over committing
   a URL to `planguard.yml`. `${VAR:-default}` expansion in the config lets you
@@ -522,5 +545,7 @@ impact id, comparison pairs, publish results, Markdown summary).
 - The optional REST API (`planguard serve`) has no authentication and binds to
   `127.0.0.1`; do not expose it on a public interface.
 - GitHub publishing needs `checks: write` and `pull-requests: write`; the
-  reusable workflow declares those permissions. Use `--no-publish` (or
+  reusable workflow declares those permissions. GitLab publishing needs a token
+  with `api` scope (`PLANGUARD_GITLAB_TOKEN`). Use `--no-publish` (or
   `publish: false`) on forks/untrusted PRs where tokens are read-only.
+- The GitLab token is never serialized into the JSON check context or reports.

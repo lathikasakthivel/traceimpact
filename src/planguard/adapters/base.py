@@ -11,10 +11,14 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
+from planguard.errors import AdapterError
 from planguard.models.index import ExistingIndex
 from planguard.models.plan import PlanIR
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from planguard.impact.catalog import SchemaCatalog
 
 
 @dataclass
@@ -94,6 +98,19 @@ class DatabaseAdapter(ABC):
     @abstractmethod
     def has_extension(self, name: str) -> bool:
         """Return whether an extension is installed."""
+
+    # -- schema introspection ---------------------------------------------
+    def introspect_catalog(self, *, schemas: Optional[list[str]] = None) -> "SchemaCatalog":
+        """Return the live schema as a :class:`SchemaCatalog`.
+
+        Optional capability: adapters that cannot introspect raise
+        :class:`AdapterError`. The default keeps third-party adapters that
+        predate live drift detection backward compatible.
+        """
+        raise AdapterError(
+            f"Adapter '{self.name}' does not support live schema introspection.",
+            hint="Use a PostgreSQL adapter or compare migration SQL only.",
+        )
 
     # -- helpers -----------------------------------------------------------
     def timed_execute(self, sql: str, params: Optional[dict[str, Any]] = None) -> ExecutionMeasurement:

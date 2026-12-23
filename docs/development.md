@@ -66,7 +66,14 @@ them even in a full run.
 | `test_discovery.py` | Project/framework/query/migration/seed discovery, config generation, DSN masking. |
 | `test_ci.py` | PR context detection, provider resolution, GitHub Checks/comment publishing (stubbed transport), summaries. |
 | `test_impact.py` | Schema catalogs and diffs, migration planning, impact analysis, fix candidates, persistence. |
-| `test_verify.py` | Counterfactual verification verdicts, trade-offs, external safety, persistence. |
+| `test_verify.py` | Counterfactual verification verdicts, trade-offs, external safety, persistence, composed candidates, lock probe and concurrency throughput. |
+| `test_verify.py` / `test_composition.py` | Multi-fix composition compatibility, redundancy, combined SQL and verify integration. |
+| `test_schema_drift.py` | Live catalog introspection/drift comparison, replay drift and masking helpers. |
+| `test_dynamic_sql.py` | Dynamic/conditional procedural migration guard analysis. |
+| `test_locks.py` | Static PostgreSQL DDL lock/rewrite classifier and empirical probe helpers. |
+| `test_gitlab_ci.py` | GitLab context detection, commit status/MR note publishing (stubbed transport), provider resolution. |
+| `test_cli_stage3.py` | `version`/help surface, `python -m planguard`, `drift`, `impact compose` and composed `verify` CLI flows. |
+| `test_orm_extraction.py` | SQLAlchemy/Django/EF Core SQL reconstruction, C# extraction and conservative refusals. |
 | `test_api.py` | FastAPI endpoints via `TestClient` (skipped if `fastapi` is not installed). |
 
 Plan fixtures in `tests/fixtures/plan_*.json` are real PostgreSQL `EXPLAIN
@@ -134,6 +141,20 @@ PostgreSQL:
 - external `--allow-external` reversible index fix and refusal of destructive
   fixes on a non-isolated target.
 
+`tests/integration/test_stage3_postgres.py` covers Stage 3 against live
+PostgreSQL:
+
+- `introspect_catalog()` matches migration-defined tables/columns/indexes;
+  drift detects a temporary index drop, CLI `drift` exits `10` and returns `0`
+  after restoration;
+- `drift --replay` compares against an isolated migration replay without
+  mutating the target;
+- the direct lock probe observes contention in an isolated scratch database and
+  leaves no index or row changes behind;
+- composed verification of two candidates on scratch persists statuses and lock
+  probe evidence, measures concurrency=2 throughput, and leaves the base target
+  untouched.
+
 Tests that need optional extensions skip cleanly (`hypopg`), and the whole
 module skips when the maintenance database is unreachable.
 
@@ -141,12 +162,33 @@ module skips when the maintenance database is unreachable.
 
 ```bash
 python -m pyflakes src/planguard tests
+python -m build            # build sdist + wheel (requires `pip install build`)
 ```
 
 CI runs `pyflakes` on Python 3.10–3.13 and the unit tests on the same matrix.
 `pyproject.toml` also contains `[tool.ruff]` and `[tool.mypy]` sections for
 editors/optional local use; `ruff` and `mypy` are not part of the test
 dependencies.
+
+## Releasing
+
+`pyproject.toml` reads the version dynamically from `src/planguard/version.py`
+(PEP 440). To prepare a release:
+
+1. Update `__version__` in `src/planguard/version.py`, `CHANGELOG.md` and docs.
+2. Run `pyflakes`, the unit suite, the integration suite (with PostgreSQL) and
+   `python -m build`; inspect `dist/` and smoke-test a clean-venv install of the
+   wheel and sdist.
+3. Commit, tag `vX.Y.Z` and push the tag. `.github/workflows/release.yml`
+   asserts the tag matches `__version__`, builds and checks the distributions,
+   runs clean-install smoke tests on Ubuntu/Windows/macOS × Python 3.10/3.13,
+   publishes to PyPI using trusted publishing, and creates a GitHub release.
+
+**One-time PyPI setup:** register a pending/trusted publisher on PyPI for the
+repository with workflow `release.yml`, environment `pypi` (or configure a
+project-level trusted publisher in PyPI's publishing settings). No API token is
+stored in the repository. The workflow has not yet run against GitHub/PyPI in
+this environment; validate it with a real tag before announcing a release.
 
 ## Repository layout
 
@@ -169,7 +211,8 @@ dependencies.
     ├── unit/                       # fast, database-free tests
     └── integration/
         ├── test_postgres.py        # adapter, isolation, benchmark, gate, index, CLI
-        └── test_stage2_postgres.py # impact, verification, check
+        ├── test_stage2_postgres.py # impact, verification, check
+        └── test_stage3_postgres.py # drift/replay, lock probe, composed verification/throughput
 ```
 
 Module-by-module responsibilities are described in

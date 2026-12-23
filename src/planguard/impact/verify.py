@@ -37,9 +37,13 @@ from planguard.config import Config
 from planguard.errors import BenchmarkError, IsolationError
 from planguard.git_utils import collect_git_info
 from planguard.impact.catalog import migration_sources_from_paths, schema_version
+from planguard.impact.composition import compose_fix_candidates
+from planguard.impact.locks import analyze_lock_risks, probe_ddl_lock_contention
 from planguard.models.benchmark import QueryMetrics
 from planguard.models.impact import (
     ConcurrencyCostResult,
+    FixCandidate,
+    LockProbeResult,
     StorageCostResult,
     VerificationQueryResult,
     VerificationResult,
@@ -171,6 +175,7 @@ def verify_fix(
     fix_file: Optional[str | Path] = None,
     fix_title: str = "",
     fix_candidate_id: Optional[str] = None,
+    fix_candidate_ids: Optional[list[str]] = None,
     impact_id: Optional[str] = None,
     target_query_ids: Optional[list[str]] = None,
     baseline_label: Optional[str] = None,
@@ -181,6 +186,7 @@ def verify_fix(
     write_sql: Optional[str] = None,
     write_iterations: int = 5,
     allow_external: bool = False,
+    lock_probe: bool = True,
     store: Any = None,
     environment: Optional[str] = None,
     persist: bool = True,
@@ -189,9 +195,56 @@ def verify_fix(
     root = Path(config.project_root or Path.cwd())
     migration_file: Optional[str] = None
 
-    # Resolve candidate metadata from the store when available.
-    if store is not None and fix_candidate_id:
-        candidate = store.get_fix_candidate(fix_candidate_id)
+    selected_ids: list[str] = []
+    for cid in [*(fix_candidate_ids or []), fix_candidate_id]:
+        if cid and cid not in selected_ids:
+            selected_ids.append(cid)
+    composition = None
+    candidates: list[FixCandidate] = []
+    if store is not None:
+        for cid in selected_ids:
+            candidate = None
+            try:
+                candidate = store.get_fix_candidate(cid)
+            except Exception:
+                candidate = None
+            if candidate is not None:
+                candidates.append(candidate)
+            elif len(selected_ids) > 1:
+                raise BenchmarkError(
+                    f"Fix candidate '{cid}' not found.",
+                    hint="Run 'planguard impact candidates' to list candidate ids.",
+                )
+
+    if len(selected_ids) > 1:
+        if len(candidates) != len(selected_ids):
+            raise BenchmarkError(
+                "Could not resolve all fix candidates for composition.",
+                hint="Run 'planguard impact candidates' to list candidate ids.",
+            )
+        composition = compose_fix_candidates(candidates)
+        if not composition.compatible:
+            conflicts = "; ".join(issue.message for issue in composition.errors())
+            raise BenchmarkError(
+                f"Fix candidates cannot be composed: {conflicts}",
+                hint="Resolve the conflicting statements or verify each candidate separately.",
+            )
+        fix_sql = fix_sql or composition.combined_sql
+        fix_title = fix_title or f"Composed fix ({len(candidates)} candidate(s))"
+        if target_query_ids is None:
+            targets: list[str] = []
+            for candidate in candidates:
+                for qid in candidate.target_queries:
+                    if qid not in targets:
+                        targets.append(qid)
+            if targets:
+                target_query_ids = targets
+        for candidate in candidates:
+            if candidate.migration_file:
+                migration_file = candidate.migration_file
+                break
+    elif selected_ids:
+        candidate = candidates[0] if candidates else None
         if candidate is not None:
             fix_sql = fix_sql or candidate.sql
             fix_title = fix_title or candidate.title
@@ -269,11 +322,14 @@ def verify_fix(
         raise BenchmarkError("No query parameter combinations to verify.")
 
     git = collect_git_info(root)
+    lock_risks = analyze_lock_risks(fix_sql)
     result = VerificationResult(
         id=uuid.uuid4().hex[:12],
         project=config.project,
         impact_id=impact_id,
-        fix_candidate_id=fix_candidate_id,
+        fix_candidate_id=selected_ids[0] if len(selected_ids) == 1 else None,
+        fix_candidate_ids=list(selected_ids),
+        composition=composition,
         fix_title=fix_title,
         fix_sql=fix_sql,
         migration_file=migration_file,
@@ -283,6 +339,7 @@ def verify_fix(
         git_commit=git.commit,
         git_branch=git.branch,
         config_hash=config.config_hash(),
+        lock_risks=lock_risks,
     )
 
     # Baselines for resolution decisions.
@@ -344,6 +401,7 @@ def verify_fix(
         "storage": [],
         "write_cost": WriteCostResult(),
         "concurrency_cost": ConcurrencyCostResult(concurrency=max(1, concurrency)),
+        "lock_probe": LockProbeResult(),
         "apply_error": None,
     }
 
@@ -404,6 +462,18 @@ def verify_fix(
                             write_sql=write_sql,
                             notes=[f"Write-cost measurement failed: {exc}"],
                         )
+
+            # Probe whether the candidate DDL would wait behind a concurrent
+            # writer. Isolated databases only, and before applying the fix so
+            # a CREATE INDEX statement is still valid to execute. Everything
+            # is rolled back.
+            if mode != "none" and lock_probe and lock_risks:
+                try:
+                    state["lock_probe"] = probe_ddl_lock_contention(adapter, lock_risks)
+                except Exception as exc:
+                    state["lock_probe"] = LockProbeResult(
+                        notes=[f"DDL lock probe failed: {exc}"]
+                    )
 
             # External targets are never mutated destructively. Refuse to run a
             # CREATE INDEX ... IF NOT EXISTS when the index already exists,
@@ -503,6 +573,7 @@ def verify_fix(
             run(info.dsn, prepare=True, isolation_mode=info.mode)
 
     result.write_cost = state["write_cost"]
+    result.lock_probe = state["lock_probe"]
     result.storage_costs = list(state["storage"])
     before_conc = state["before_concurrency"]
     after_conc = state["after_concurrency"]
@@ -525,6 +596,17 @@ def verify_fix(
             )
             if change > 20:
                 conc.notes.append("The fix increased latency under concurrency.")
+        if before_qps and after_qps:
+            throughput_change = pct_change(before_qps, after_qps)
+            if throughput_change == throughput_change:  # NaN guard
+                conc.throughput_change_pct = round(throughput_change, 2)
+                conc.throughput_regressed = throughput_change < -20
+                conc.notes.append(
+                    f"Concurrency={concurrency} throughput changed from {before_qps:.2f} qps to "
+                    f"{after_qps:.2f} qps ({throughput_change:+.1f}%)."
+                )
+                if conc.throughput_regressed:
+                    conc.notes.append("Throughput regressed by more than 20% under concurrency.")
         elif not conc.measured:
             conc.notes.append("Concurrency probe did not collect comparable measurements.")
         result.concurrency_cost = conc
@@ -713,6 +795,23 @@ def verify_fix(
         tradeoffs.extend(result.concurrency_cost.notes or ["Concurrency cost was not measured."])
     else:
         tradeoffs.append("Concurrency cost was not probed (pass --concurrency N to test concurrent load).")
+    for risk in result.lock_risks:
+        if risk.risk in {"high", "critical"}:
+            blocks = ", ".join(risk.blocks) or "DDL"
+            tradeoffs.append(
+                f"Lock risk ({risk.risk}) for {risk.operation} on '{risk.table or '?'}': "
+                f"{risk.lock_mode} blocks {blocks}."
+                + (f" {risk.recommendation}" if risk.recommendation else "")
+            )
+    if result.lock_probe.measured:
+        for item in result.lock_probe.contended:
+            tradeoffs.append(f"Lock probe: {item}.")
+        for note in result.lock_probe.notes:
+            tradeoffs.append(note)
+    elif result.lock_probe.notes:
+        tradeoffs.extend(result.lock_probe.notes)
+    elif mode == "none":
+        tradeoffs.append("DDL lock contention probe was skipped on the external target.")
     result.tradeoffs = list(dict.fromkeys(tradeoffs))
 
     counts = {

@@ -335,6 +335,123 @@ class PostgresAdapter(DatabaseAdapter):
         )
         return [r[0] for r in rows]
 
+    def introspect_catalog(self, *, schemas: Optional[list[str]] = None):
+        """Read tables, columns, constraints and indexes from PostgreSQL.
+
+        Read-only: only catalog queries are executed. By default the current
+        schema is inspected; pass ``schemas`` to inspect named schemas.
+        """
+        from planguard.impact.catalog import IndexDef, SchemaCatalog, TableDef
+
+        if schemas is None:
+            rows = self.execute("SELECT current_schema()")
+            schema_name = rows[0][0] if rows and rows[0] else "public"
+            schema_list = [schema_name or "public"]
+        else:
+            schema_list = [str(name) for name in schemas if str(name).strip()]
+            if not schema_list:
+                return SchemaCatalog()
+
+        catalog = SchemaCatalog()
+
+        column_rows = self.execute(
+            """
+            SELECT c.relname, a.attname,
+                   pg_catalog.format_type(a.atttypid, a.atttypmod),
+                   a.attnotnull
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_attribute a
+              ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+            WHERE c.relkind IN ('r', 'p')
+              AND n.nspname = ANY(%(schemas)s)
+            ORDER BY n.nspname, c.relname, a.attnum
+            """,
+            {"schemas": schema_list},
+        )
+        for relname, attname, data_type, attnotnull in column_rows:
+            table_name = str(relname).lower()
+            table = catalog.tables.setdefault(table_name, TableDef(name=table_name))
+            if attname:
+                table.columns[str(attname).lower()] = str(data_type or "").lower()
+            if attnotnull:
+                table.constraints.add("not_null")
+
+        constraint_rows = self.execute(
+            """
+            SELECT c.relname, con.conname, con.contype
+            FROM pg_constraint con
+            JOIN pg_class c ON c.oid = con.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p')
+              AND n.nspname = ANY(%(schemas)s)
+            ORDER BY c.relname, con.conname
+            """,
+            {"schemas": schema_list},
+        )
+        kind_map = {
+            "p": "primary_key",
+            "u": "unique",
+            "f": "foreign_key",
+            "c": "check",
+            "x": "exclusion",
+        }
+        for relname, conname, contype in constraint_rows:
+            table_name = str(relname).lower()
+            table = catalog.tables.setdefault(table_name, TableDef(name=table_name))
+            kind = kind_map.get(str(contype))
+            if kind:
+                table.constraints.add(kind)
+            if conname:
+                table.constraints.add(str(conname).lower())
+
+        index_rows = self.execute(
+            """
+            SELECT
+                ci.relname AS index_name,
+                ct.relname AS table_name,
+                am.amname AS method,
+                i.indisunique,
+                pg_get_indexdef(i.indexrelid) AS definition,
+                pg_get_expr(i.indpred, i.indrelid) AS predicate,
+                ARRAY(
+                    SELECT a.attname
+                    FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                    WHERE k.attnum > 0
+                    ORDER BY k.ord
+                ) AS columns
+            FROM pg_index i
+            JOIN pg_class ci ON ci.oid = i.indexrelid
+            JOIN pg_class ct ON ct.oid = i.indrelid
+            JOIN pg_am am ON am.oid = ci.relam
+            JOIN pg_namespace n ON n.oid = ct.relnamespace
+            WHERE n.nspname = ANY(%(schemas)s)
+              AND ct.relkind IN ('r', 'p')
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid
+              )
+            ORDER BY ct.relname, ci.relname
+            """,
+            {"schemas": schema_list},
+        )
+        for row in index_rows:
+            name, table_name, method, is_unique, definition, predicate, columns = row
+            index_name = str(name).lower()
+            table_key = str(table_name).lower()
+            index_def = IndexDef(
+                name=index_name,
+                table=table_key,
+                columns=[str(c).lower() for c in (columns or [])],
+                unique=bool(is_unique),
+                using=str(method or "btree").lower(),
+                where=predicate,
+                raw=definition or "",
+            )
+            catalog.indexes[index_name] = index_def
+            catalog.tables.setdefault(table_key, TableDef(name=table_key)).indexes.add(index_name)
+        return catalog
+
     def measure_write_cost(
         self,
         write_sql: str,

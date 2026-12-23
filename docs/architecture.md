@@ -51,7 +51,8 @@ src/planguard/
 ├── errors.py                 # domain error hierarchy with stable exit codes
 ├── git_utils.py              # git metadata, refs, file-at-ref and diff helpers
 ├── discovery.py              # read-only project/DB discovery and config generation
-├── version.py
+├── version.py                # single source of the package version (dynamic in pyproject)
+├── __main__.py               # `python -m planguard` entry point
 ├── models/                   # pydantic data models shared across layers
 │   ├── query.py              # Query, parameter combinations
 │   ├── plan.py               # PlanIR, PlanNode, PlanDiff, NodeChange
@@ -61,7 +62,8 @@ src/planguard/
 │   ├── index.py              # IndexRecommendation, ExistingIndex, IndexReport
 │   ├── regression.py         # RegressionFinding, ComparisonReport, Diagnosis
 │   ├── report.py             # AnalysisReport
-│   ├── impact.py             # ImpactRecord, FixCandidate, VerificationResult, trade-offs
+│   ├── impact.py             # ImpactRecord, FixCandidate, VerificationResult, CompositionResult,
+│   │                         #   LockRisk, LockProbeResult, SchemaDriftReport, trade-offs
 │   └── workload.py           # WorkloadEntry, WorkloadProfile, WorkloadReplayResult
 ├── sql/
 │   ├── parser.py             # splitting, directives, placeholders, normalisation, fingerprints
@@ -69,10 +71,10 @@ src/planguard/
 │   ├── query_files.py        # loading .sql files and globs into Query objects
 │   └── dependencies.py       # column/table dependencies and schema-change parsing
 ├── adapters/
-│   ├── base.py               # DatabaseAdapter interface + shared dataclasses
+│   ├── base.py               # DatabaseAdapter interface + shared dataclasses (incl. CatalogSnapshot)
 │   ├── __init__.py           # adapter registry / factory
 │   └── postgres/
-│       ├── adapter.py        # EXPLAIN, measurement, introspection, HypoPG
+│       ├── adapter.py        # EXPLAIN, measurement, catalog introspection, HypoPG
 │       └── plan_parser.py    # PostgreSQL JSON plan → PlanIR
 ├── analysis/
 │   ├── statistics.py         # latency stats, IQR outliers, Welch, Mann-Whitney, Cohen's d
@@ -94,18 +96,25 @@ src/planguard/
 │   └── sqlite_store.py       # SQLite store: baselines, labels, runs, comparisons, reports,
 │                             #   impacts, fix candidates, verifications
 ├── code_attribution/
-│   ├── extractor.py          # Python AST SQL extraction (raw SQL, Django ORM)
+│   ├── extractor.py          # Python AST + ORM builder reconstruction (SQLAlchemy/Django),
+│   │                         #   C#/EF Core raw SQL + LINQ reconstruction
 │   └── mapper.py             # qid / fingerprint mapping, diff parsing, change attribution
 ├── impact/
 │   ├── catalog.py            # versioned schema catalog from ordered migrations + diffs
+│   ├── dynamic.py            # dynamic/conditional procedural SQL guard analysis
+│   ├── drift.py              # live/replayed introspection vs migration catalog drift
 │   ├── analyzer.py           # migration planning, query attribution, risk/priority, impact records
 │   ├── candidates.py         # fix candidate generation (restore/create index, ANALYZE)
+│   ├── composition.py        # multi-fix composition, compatibility/redundancy checks
+│   ├── locks.py              # static DDL lock/rewrite classifier + empirical lock probe
 │   ├── selection.py          # base-ref resolution, changed files, changed-query selection
 │   └── verify.py             # counterfactual before/after verification + trade-offs
 ├── ci/
-│   ├── context.py            # PR/CI context detection (GitHub Actions or local)
+│   ├── context.py            # PR/CI context detection (GitHub Actions, GitLab CI, local)
 │   ├── provider.py           # provider-neutral interface + resolution
-│   ├── github.py             # GitHub Checks API + idempotent PR comment (stdlib urllib)
+│   ├── http.py               # shared stdlib HTTP transport (no extra dependency)
+│   ├── github.py             # GitHub Checks API + idempotent PR comment
+│   ├── gitlab.py             # GitLab commit status + idempotent MR note
 │   └── summary.py            # Markdown/terminal check summaries
 ├── reporting/
 │   ├── renderers.py          # terminal, Markdown, HTML, JSON renderers
@@ -114,7 +123,7 @@ src/planguard/
 │   ├── main.py               # Click group, domain error → exit code mapping
 │   ├── helpers.py            # shared CLI helpers
 │   └── commands/             # core, baseline, index, workload, code, serve,
-│                             #   scan, check, impact, verify
+│                             #   scan, check, impact, drift, verify
 └── api/
     └── app.py                # optional FastAPI application
 ```
@@ -531,14 +540,30 @@ Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
   - Django — `Model.objects.raw("SELECT …")`;
   - generic repository helpers that receive a SQL string literal
     (e.g. `self._fetch("SELECT …")`, `repo.query("SELECT …")`);
-  - ORM builder calls (`session.query(Model)`, `select(Model)`) recorded as
-    `orm_builder` entries with model/table metadata (no SQL text).
-
-  Each `ExtractedQuery` records file, line, function, class, kind, ORM, qid
+  - ORM builder chains, reconstructed to representative PostgreSQL SQL when
+    the chain is translatable (`_build_sqlalchemy` for `select()`/`query()`
+    projections, joins, filters, ordering, grouping/having, distinct, limits
+    and offsets; `_build_django` for QuerySet filters/exclude, ordering,
+    slicing and simple projections). Untranslatable projections, filters,
+    joins, expressions, `Q` objects, positional args, unknown lookups, relation
+    traversal and annotations are refused (no SQL) instead of emitting
+    misleading SQL; non-SQL builder calls remain `orm_builder` markers.
+- C# extraction (`extract_queries_from_csharp`) recognises EF Core raw SQL
+  methods (`FromSqlRaw`, `ExecuteSqlRaw`, `SqlQueryRaw`, …) with regular or
+  interpolated strings (interpolations become `@pN` placeholders) and common
+  EF Core LINQ chains (`Where`, `OrderBy`, `ThenBy`, `Take`, `Skip`, `Select`,
+  `Count`, `Any`, `First`, `Find`, …). It refuses untranslatable predicates
+  (remaining method calls, leftover lambda parameters, interpolated-string
+  predicates), unparseable `OrderBy`/`Select`, non-integer `Take`/`Skip`,
+  non-literal `Find` args, OR predicates are parenthesised, and chains need
+  EF/database-receiver evidence so arbitrary C# enumerables are ignored.
+- Each `ExtractedQuery` records file, line, function, class, kind, ORM, qid
   (from a `/* planguard:qid=… */` tag in the SQL or a nearby
-  `# planguard:qid=…` comment) and fingerprint. A prose guard
+  `# planguard:qid=…` comment), language and fingerprint. A prose guard
   (`_looks_like_sql`) avoids treating documentation strings that merely start
-  with a SQL verb as SQL.
+  with a SQL verb as SQL. `code.languages` selects Python and/or C# (`csharp`
+  aliases `c#`, `cs`, `dotnet`, `efcore`); `scan`/`init` detect C#/.NET
+  projects and generate `languages: ["python", "csharp"]`.
 - `mapper.py` maps each benchmark `Query` to extracted locations:
   1. **qid match** — the query carries `/* planguard:qid=<id> */` or the
      source contains a tag with the query's id;
@@ -588,11 +613,16 @@ The impact engine connects code, SQL and schema changes to benchmark queries
 without requiring a live database:
 
 1. **Versioned schema catalog** (`catalog.py`): ordered migrations (from the
-   base ref and/or the working tree, or explicit files) are parsed with the
-   existing statement splitter and `parse_schema_changes` into tables, columns,
-   indexes and constraints. Diffing previous vs current catalogs recovers the
-   table/columns/definition of dropped indexes, type changes, constraints and
-   renames. `schema_version` is a content hash of the catalog.
+   base ref and/or the working tree, or explicit files, with UTF-8 BOM
+   stripped) are parsed with the existing statement splitter and
+   `parse_schema_changes` into tables, columns, indexes and constraints.
+   Diffing previous vs current catalogs recovers the table/columns/definition
+   of dropped indexes, type changes, constraints and renames. `schema_version`
+   is a content hash of the catalog. `dynamic.py` scans procedural/dynamic
+   migration bodies (literal-masked `IF`/`ELSIF`/`ELSEIF`/`WHEN`/`ELSE`/`END IF`
+   guards and `EXECUTE`) and annotates each DDL/EXECUTE occurrence with its
+   innermost guard condition, keeping dynamic/conditional notes on the catalog
+   and changes instead of silently asserting a static schema.
 2. **Migration planning** (`analyzer.py`): determines which migrations were
    added/changed relative to a base ref (or explicit files), including the
    "no migration changed" case. Base-ref files are read with git helpers
@@ -610,8 +640,21 @@ without requiring a live database:
 5. **Persistence**: `ImpactRecord`s are stored with a content-addressed id;
    re-saving the same impact preserves verification status of candidates.
 
-`planguard impact analyze|list|show|candidates|delete` exposes this as a CLI;
-`planguard check` uses `selection.py` to pick only affected queries for a PR.
+`planguard impact analyze|list|show|candidates|compose|delete` exposes this as
+a CLI; `planguard check` uses `selection.py` to pick only affected queries for
+a PR.
+
+**Live introspection and drift** (`drift.py`, `adapters/postgres/adapter.py`):
+`DatabaseAdapter.introspect_catalog()` reads tables, columns, constraints and
+indexes from the live PostgreSQL catalogs for the selected schemas. `drift.py`
+builds the expected catalog from migrations (all migrations by default) and
+compares it with the live snapshot, reporting missing/extra indexes, columns,
+tables, constraints and column type changes with risk/reason. Named live
+constraints whose kind is not modelled are ignored (PostgreSQL generates names,
+so comparing them would cause false positives). `--replay` applies migrations
+to an isolated `scratch`/`docker` database first and introspects that instead,
+never mutating the target. Live database names in output mask passwords from
+the DSN; password-less URLs are unchanged.
 
 ## Counterfactual verification (`impact/verify.py`)
 
@@ -619,39 +662,71 @@ without requiring a live database:
 
 1. resolve target queries (from a candidate, an impact record, explicit query
    ids or the configured workload) and the stored baseline (default
-   `ci.baseline`);
+   `ci.baseline`). Repeated `--candidate` ids are composed with
+   `composition.py` first: it checks member compatibility (duplicate/conflicting
+   index definitions and names), flags redundant members and interactions, and
+   produces the combined SQL; incompatible compositions are refused;
 2. prepare an isolated database from migrations + seed (scratch/docker), or,
    only with `--allow-external`, accept reversible `CREATE INDEX`/`ANALYZE`
    fixes on a non-isolated target and drop created indexes afterwards;
 3. measure the queries before the fix, apply the fix, measure again (optional
-   write-cost statement and concurrent load probe with N workers);
+   write-cost statement and concurrent load probe with N workers, recording
+   both p95 latency and throughput in queries/second);
 4. compare both states against the stored baseline with `compare_query` to
    classify regressions/improvements per query;
-5. compute storage estimates/actual `pg_relation_size`, write-cost notes and
-   concurrency notes; produce a verdict (`resolved`, `partially_resolved`,
-   `not_resolved`, `worse`, `inconclusive`), persist it and update the
-   candidate status.
+5. assess lock/rewrite risk statically (`locks.py`: lock mode, blocked
+   reads/writes/DDL, rewrite, duration/risk heuristic, recommendation) and,
+   in isolated modes unless disabled, empirically probe whether the DDL waits
+   on a concurrent writer/reader (bounded lock timeout; probe candidates are
+   lock modes that conflict with ordinary traffic; `ANALYZE`'s
+   `SHARE UPDATE EXCLUSIVE` is not probed);
+6. compute storage estimates/actual `pg_relation_size`, write-cost notes,
+   concurrency latency/throughput notes and trade-offs; produce a verdict
+   (`resolved`, `partially_resolved`, `not_resolved`, `worse`, `inconclusive`),
+   persist it and update the candidate status.
 
 `verify` exits `0` for `resolved`/`inconclusive` and `10` for the other
-verdicts.
+verdicts. Static lock classification is intentionally conservative/heuristic;
+the empirical probe is the real contention signal.
 
 ## CI / PR intelligence (`ci/`)
 
 - `context.py` detects GitHub Actions/PR context from `GITHUB_*` variables and
-  the event payload, with `PLANGUARD_BASE_REF`/`PLANGUARD_*` overrides for local
-  simulation and a `local` fallback.
+  the event payload, or GitLab CI/MR context from `GITLAB_CI`/`CI_*` variables
+  (project id/path, commit SHA, MR IID/target branch, API URL, pipeline
+  source), with `PLANGUARD_*` overrides for local simulation and a `local`
+  fallback. `ci.provider` (`auto|github|gitlab|local|none`) can force a
+  provider; `auto` selects GitHub or GitLab when the matching repository/
+  project and token are present.
 - `selection.py` resolves the base ref, detects changed files (merge-base diff
   + uncommitted/untracked files) and selects affected queries via the impact
   engine.
 - `provider.py` defines a provider-neutral publishing interface; `github.py`
-  implements it with stdlib `urllib`: create/update a Check run named by
-  `ci.check_name` and create/update one PR comment identified by the marker
-  `<!-- planguard:summary -->`. Tokens are never serialised into reports.
+  creates/updates a Check run named by `ci.check_name` and one PR comment
+  identified by `<!-- planguard:summary -->`; `gitlab.py` posts a commit status
+  for the pipeline commit and creates/updates one MR note with the same marker
+  (updating in place after paginating existing notes). Both use the shared
+  stdlib `urllib` transport in `http.py`. Tokens are never serialised into
+  reports.
 - `summary.py` renders the Markdown/terminal check summary (selection reasons,
   findings, reports, baseline).
 - `planguard check` orchestrates selection, benchmark/compare, report writing
-  and publishing, and exits with the same stable codes as `gate`. GitLab or
-  other CI providers can implement the same interface.
+  and publishing, and exits with the same stable codes as `gate`. Other CI
+  providers can implement the same interface without changing `check`.
+
+## Packaging and release
+
+- `pyproject.toml` uses a dynamic version read from `planguard/version.py`,
+  PEP 639 license metadata (`license = "MIT"`, `license-files = ["LICENSE"]`),
+  and ships `reporting/templates/*.html` and `*.md` as package data. Optional
+  extras: `api` (FastAPI/uvicorn) and `dev` (pytest/coverage/pyflakes).
+  `planguard` (console script) and `python -m planguard` are equivalent.
+- `.github/workflows/release.yml` runs on `v*` tags/workflow dispatch: asserts
+  the tag matches `__version__`, builds sdist/wheel with `python -m build`,
+  runs `twine check` plus wheel-content/entry-point/metadata checks, smoke
+  tests a clean-venv wheel install on Ubuntu/Windows/macOS × Python 3.10/3.13,
+  publishes to PyPI via trusted publishing (`pypa/gh-action-pypi-publish`) and
+  creates a GitHub release with the artifacts when run from a tag.
 
 ## Optional REST API
 

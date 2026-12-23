@@ -1,21 +1,34 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "planguard"
-version = "0.2.0"
-description = "Open-source PostgreSQL performance engineering platform: plan intelligence, benchmarking, regression detection and CI/CD gates."
+dynamic = ["version"]
+description = "Local-first PostgreSQL performance engineering: plan intelligence, isolated benchmarking, regression gates, schema-drift/impact analysis and counterfactual fix verification."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "PlanGuard Contributors" }]
-keywords = ["postgresql", "performance", "sql", "explain", "regression", "ci-cd", "benchmarking"]
+keywords = [
+    "postgresql",
+    "performance",
+    "sql",
+    "explain",
+    "benchmark",
+    "regression",
+    "ci-cd",
+    "schema-drift",
+    "migration",
+    "orm",
+    "index",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -46,6 +59,9 @@ Changelog = "https://github.com/planguard/planguard/blob/main/CHANGELOG.md"
 
 [project.scripts]
 planguard = "planguard.cli.main:cli"
+
+[tool.setuptools.dynamic]
+version = { attr = "planguard.version.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

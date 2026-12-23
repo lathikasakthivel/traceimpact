@@ -8,9 +8,10 @@ happened, recommends and tests indexes, and turns all of it into a CI/CD gate.
 Everything runs on your machine. There is no mandatory SaaS, no upload, and
 the only metadata store is a SQLite file in your project (`.planguard/planguard.db`).
 
-> **Project status:** `0.2.0` (alpha). Implementation and internal validation
-> are complete. Final end-to-end acceptance testing and production-readiness
-> sign-off are pending; see [docs/project-status.md](docs/project-status.md).
+> **Project status:** `0.3.0` (alpha). Stage 3 implementation and internal
+> validation are complete. Final end-to-end acceptance testing and
+> production-readiness sign-off are pending; see
+> [docs/project-status.md](docs/project-status.md).
 
 ---
 
@@ -35,10 +36,11 @@ PlanGuard closes that loop:
 | **Optimise** | Index advisor with composite/GIN/join-key heuristics, HypoPG verification when installed, redundancy detection, and isolated `index test` for read benefit vs. write overhead. |
 | **Gate** | `planguard gate` runs the benchmark, compares against a baseline, writes HTML/JSON/Markdown reports and exits with a stable code for CI. |
 | **Discover** | `planguard scan` / `planguard init` inspect the project (frameworks, SQL files, embedded SQL, migrations, seeds, PostgreSQL URLs) without executing code or modifying databases. |
-| **Attribute** | Extracts SQL from Python source (raw SQL and common Django ORM patterns) and maps it to benchmark queries by `planguard:qid` tag or SQL fingerprint. |
-| **Impact** | `planguard impact` builds versioned schema catalogs from migrations, diffs them, attributes code/SQL/schema changes to affected queries, ranks re-benchmarking priority and proposes fix candidates. |
-| **Verify** | `planguard verify` measures a candidate fix before/after in isolation, compares both against the stored baseline and reports read benefit plus write/storage/concurrency trade-offs. |
-| **PR check** | `planguard check` benchmarks only changed/affected queries, compares against the target branch baseline, and publishes a GitHub Check run and idempotent PR comment (or a local summary). |
+| **Attribute** | Extracts SQL from Python and C# source, reconstructs representative PostgreSQL SQL from SQLAlchemy, Django QuerySet and EF Core LINQ builder chains, and maps it to benchmark queries by `planguard:qid` tag or SQL fingerprint. |
+| **Impact** | `planguard impact` builds versioned schema catalogs from migrations (including dynamic/conditional migration analysis), diffs them, attributes code/SQL/schema changes to affected queries, ranks re-benchmarking priority and proposes fix candidates. |
+| **Drift** | `planguard drift` introspects a live PostgreSQL schema (or an isolated migration replay) and compares it with the migration-defined catalog, reporting missing/extra indexes, columns, constraints and type changes. |
+| **Verify** | `planguard verify` measures a candidate fix (or several composed candidates) before/after in isolation, compares both against the stored baseline and reports read benefit plus write/storage/lock-contention/throughput trade-offs. |
+| **PR check** | `planguard check` benchmarks only changed/affected queries, compares against the target branch baseline, and publishes a GitHub Check run + idempotent PR comment or a GitLab commit status + idempotent MR note (or a local summary). |
 | **Workload** | Profiles real traffic from `pg_stat_statements` and replays it with concurrency. |
 
 ---
@@ -55,15 +57,23 @@ The differentiation is the integrated pre-merge workflow, not branding:
 | SQL regression benchmarks | RegreSQL | Run SQL query suites and compare results/timings | PlanGuard adds plan-aware regression scoring, causality, parameter sweeps, baselines, CI gating and migration impact. |
 | Query drift / SQL linters | QueryDrift, Praxion, SQLFluff-style tools | Detect changed or risky SQL statically | PlanGuard measures real execution plans and ties changed migrations/code to affected queries with measured before/after evidence. |
 
-Technically defensible capabilities in 0.2.0:
+Technically defensible capabilities in 0.3.0:
 
 - **Change-to-query attribution** across versioned migration catalogs, changed SQL
   files and application code, with source references and affected schema objects.
+- **Live schema introspection and drift detection** against real PostgreSQL
+  catalogs, including isolated migration replay for auditing a target without
+  mutating it.
+- **Dynamic/conditional migration analysis** that marks guards around DDL and
+  keeps conditional branches visible instead of silently guessing.
+- **ORM SQL reconstruction** for common SQLAlchemy, Django QuerySet and EF Core
+  LINQ patterns, plus C# raw/interpolated SQL extraction — refusing to emit
+  misleading SQL when a construct cannot be translated.
 - **Persistent, version-aware impact records** keyed by schema versions, git
   commit, query fingerprints and changes, with prioritised re-benchmarking.
-- **Counterfactual fix verification** in isolation: does a candidate fix resolve
-  the regression, does it introduce new ones, and what does it cost in writes,
-  storage and concurrency?
+- **Counterfactual fix verification** in isolation, including multi-fix
+  composition, static DDL lock/rewrite-risk analysis, an empirical lock probe,
+  and read/write/storage/concurrency/lock-contention/throughput trade-offs.
 - **Evidence-backed explanations** using real `EXPLAIN (ANALYZE, BUFFERS)`
   plans, statistics, operator changes and stored baselines.
 - **Local-first operation** with no mandatory cloud, account or telemetry.
@@ -80,7 +90,19 @@ Technically defensible capabilities in 0.2.0:
 
 ## Installation
 
-PlanGuard is not yet published to PyPI. Install from a source checkout:
+Releases are built and published from version tags (`v*`) by
+`.github/workflows/release.yml` using PyPI trusted publishing and `pypa/gh-action-pypi-publish`.
+Once a release tag has been published, install from PyPI:
+
+```bash
+python -m pip install planguard            # core CLI + library
+python -m pip install "planguard[api]"     # + optional local REST API (FastAPI/uvicorn)
+python -m pip install "planguard[dev]"     # + pytest / coverage / pyflakes
+```
+
+The release workflow has been authored and validated locally (sdist/wheel build,
+wheel content checks, clean-venv smoke tests), but it has not yet run on
+GitHub/PyPI. Until the first release is published, install from a source checkout:
 
 ```bash
 git clone <your-plan-guard-checkout> planguard
@@ -94,6 +116,7 @@ Verify the install:
 
 ```bash
 planguard --version
+python -m planguard --version
 planguard doctor
 ```
 
@@ -127,12 +150,19 @@ planguard check --baseline main
 planguard impact analyze --migration migrations/002_regression.sql
 planguard impact candidates latest
 planguard verify --file migrations/003_fix.sql
+
+# 7. Compose fix candidates and check a live schema for drift
+planguard impact compose <candidate-id-1> <candidate-id-2>
+planguard verify --candidate <candidate-id-1> --candidate <candidate-id-2>
+planguard drift --replay
 ```
 
 `planguard init` and `planguard scan` never execute application code or modify
 a database. `planguard check` and `planguard gate` exit `10` when regressions
 exceed the configured policy; `planguard verify` exits `10` when a fix is only
-partially resolved, not resolved or makes things worse.
+partially resolved, not resolved or makes things worse; `planguard drift` exits
+`10` when the live/replayed schema differs from the migration-defined one
+(unless `--no-fail`).
 
 `planguard benchmark` runs inside an isolated database by default: with
 `isolation.mode: scratch` (default) it creates a throw-away database on the same
@@ -171,9 +201,10 @@ planguard code map
 | `planguard benchmark` | Benchmark queries and store the run + baselines (`--label main`). |
 | `planguard compare` | Benchmark (or load `--run`) and compare against a baseline. |
 | `planguard gate` | CI gate: benchmark the full workload → compare → write reports → exit non-zero on regression. |
-| `planguard check` | PR/local check: change-impact analysis, changed-query selection, benchmark, compare, GitHub Check/PR comment or local summary. |
-| `planguard impact analyze\|list\|show\|candidates\|delete` | Persistent, version-aware change-impact analysis and fix candidates. |
-| `planguard verify` | Counterfactual fix verification: before/after measurement vs baseline plus write/storage/concurrency trade-offs. |
+| `planguard check` | PR/local check: change-impact analysis, changed-query selection, benchmark, compare, GitHub Check/PR comment or GitLab commit status/MR note (or local summary). |
+| `planguard impact analyze\|list\|show\|candidates\|compose\|delete` | Persistent, version-aware change-impact analysis, fix candidates and candidate composition. |
+| `planguard drift` | Compare migration-defined schema with a live PostgreSQL schema (or an isolated `--replay`). |
+| `planguard verify` | Counterfactual fix verification: before/after measurement vs baseline (single or composed fixes) plus write/storage/lock/throughput trade-offs. |
 | `planguard report` | Render HTML/JSON/Markdown/terminal reports from stored runs/comparisons. |
 | `planguard baseline list\|save\|show\|delete\|export\|import` | Manage labelled, content-addressed baselines. |
 | `planguard index recommend` | Missing-index recommendations, redundancy detection, optional HypoPG verification. |
@@ -200,7 +231,7 @@ with options and examples: [docs/cli.md](docs/cli.md).
 | `6` | Benchmark error |
 | `7` | Isolation error (scratch DB / Docker) |
 | `8` | Metadata store error |
-| `10` | **Performance gate/check/verify failed** (`RegressionDetected`) |
+| `10` | **Performance gate/check/verify failed or schema drift detected** (`RegressionDetected`) |
 | `130` | Interrupted |
 
 ---
@@ -249,7 +280,7 @@ ci:
   report: reports/planguard-report.html
   json_report: reports/planguard-report.json
   markdown_report: reports/planguard-report.md
-  provider: auto        # auto | github | local | none
+  provider: auto        # auto | github | gitlab | local | none
   check_name: PlanGuard
   publish_check: true
   publish_comment: true
@@ -305,7 +336,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history so changed-query selection can find the base branch
-      - name: Check out PlanGuard (until it is published on PyPI)
+      - name: Check out PlanGuard (composite action installs from its checkout)
         uses: actions/checkout@v4
         with:
           repository: <owner>/planguard
@@ -330,9 +361,11 @@ The composite action installs PlanGuard from its own checkout, optionally
 imports `baseline-file`, runs `planguard check` (or `gate`), and exits with its
 exit code. Both exit `10` when regressions exceed the configured policy, so the
 job fails without extra scripting. `planguard check` never uploads source code
-or SQL: only the summary/check metadata is sent to the GitHub API using the
-workflow token. GitLab CI, local simulation and baseline-persistence patterns
-are covered in [docs/ci-cd.md](docs/ci-cd.md).
+or SQL: only the summary/check metadata is sent to the GitHub or GitLab API
+using the workflow token (`GITHUB_TOKEN`, or `PLANGUARD_GITLAB_TOKEN` for
+GitLab commit statuses and an idempotent merge-request note). GitLab CI, local
+simulation and baseline-persistence patterns are covered in
+[docs/ci-cd.md](docs/ci-cd.md).
 
 ---
 

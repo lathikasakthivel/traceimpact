@@ -22,10 +22,24 @@ def render_verification(result: VerificationResult) -> None:
         meta.append(f"baseline: {result.baseline_label}")
     if result.fix_candidate_id:
         meta.append(f"candidate: {result.fix_candidate_id}")
+    elif len(result.fix_candidate_ids) > 1:
+        meta.append(f"composed candidates: {', '.join(result.fix_candidate_ids)}")
     if result.schema_version_before:
         meta.append(f"schema: {result.schema_version_before} → {result.schema_version_after}")
     console.print("[dim]" + escape("  ".join(meta)) + "[/dim]")
     console.print(f"[dim]SQL: {escape(' '.join(result.fix_sql.split()))}[/dim]")
+
+    if result.composition is not None:
+        composition = result.composition
+        status = "compatible" if composition.compatible else "incompatible"
+        console.print(
+            f"\n[bold]Composed fix[/bold] {escape(composition.id)} — {status} "
+            f"({len(composition.members)} member(s))"
+        )
+        for interaction in composition.interactions:
+            console.print(f"  - {escape(interaction)}")
+        for warning in composition.warnings:
+            console.print(f"  [yellow]warning:[/yellow] {escape(warning)}")
 
     if result.queries:
         table = Table(title="Measured before/after", header_style="bold")
@@ -57,6 +71,46 @@ def render_verification(result: VerificationResult) -> None:
                 for evidence in q.evidence[:3]:
                     console.print(f"    - {escape(evidence)}")
 
+    if result.lock_risks:
+        lock_table = Table(title="DDL lock / rewrite risk", header_style="bold")
+        lock_table.add_column("Operation")
+        lock_table.add_column("Target")
+        lock_table.add_column("Lock mode")
+        lock_table.add_column("Blocks")
+        lock_table.add_column("Rewrite")
+        lock_table.add_column("Risk")
+        lock_table.add_column("Recommendation", overflow="fold")
+        for risk in result.lock_risks:
+            target = risk.index or risk.table or ""
+            if risk.index and risk.table:
+                target = f"{risk.table}.{risk.index}"
+            lock_table.add_row(
+                escape(risk.operation),
+                escape(target),
+                escape(risk.lock_mode),
+                escape(", ".join(risk.blocks)),
+                "yes" if risk.rewrite else "no",
+                escape(risk.risk),
+                escape(risk.recommendation),
+            )
+        console.print()
+        console.print(lock_table)
+    if result.lock_probe.measured:
+        probe_lines: list[str] = []
+        if result.lock_probe.contended:
+            probe_lines.extend(f"contended: {line}" for line in result.lock_probe.contended)
+        if result.lock_probe.not_contended:
+            probe_lines.extend(f"not contended: {line}" for line in result.lock_probe.not_contended)
+        probe_lines.extend(result.lock_probe.notes)
+        if probe_lines:
+            console.print("\n[bold]DDL lock probe[/bold]")
+            for line in probe_lines:
+                console.print("  - " + escape(line))
+    elif result.lock_probe.notes:
+        console.print("\n[bold]DDL lock probe[/bold]")
+        for line in result.lock_probe.notes:
+            console.print("  - " + escape(line))
+
     if result.tradeoffs:
         console.print("\n[bold]Trade-offs[/bold]")
         for item in result.tradeoffs:
@@ -70,7 +124,7 @@ def render_verification(result: VerificationResult) -> None:
 @click.command("verify")
 @click.option("--config", "config_path", type=click.Path(), default=None)
 @click.option("--db", "db_override", default=None)
-@click.option("--candidate", "candidate_id", default=None, help="Fix candidate id from 'planguard impact candidates'.")
+@click.option("--candidate", "candidate_ids", multiple=True, help="Fix candidate id(s) from 'planguard impact candidates' (pass twice to compose and verify together).")
 @click.option("--impact", "impact_id", default=None, help="Impact record id used to select target queries.")
 @click.option("--sql", "fix_sql", default=None, help="Inline fix SQL to evaluate.")
 @click.option("--file", "fix_file", type=click.Path(), default=None, help="SQL file containing the fix to evaluate.")
@@ -83,13 +137,14 @@ def render_verification(result: VerificationResult) -> None:
 @click.option("--write-sql", "write_sql", default=None, help="Write statement (e.g. INSERT ...) used to measure index write overhead.")
 @click.option("--write-iterations", type=int, default=5, show_default=True)
 @click.option("--allow-external", is_flag=True, help="Allow reversible index/ANALYZE fixes on a non-isolated target (dropped afterwards).")
+@click.option("--no-lock-probe", is_flag=True, help="Skip the isolated DDL lock-contention probe.")
 @click.option("--no-save", is_flag=True, help="Do not persist the verification result.")
 @click.option("--format", "fmt", type=click.Choice(["terminal", "json"]), default="terminal", show_default=True)
 @click.option("--output", "-o", default=None, help="Write JSON output to a file.")
 def verify_cmd(
     config_path,
     db_override,
-    candidate_id,
+    candidate_ids,
     impact_id,
     fix_sql,
     fix_file,
@@ -102,28 +157,32 @@ def verify_cmd(
     write_sql,
     write_iterations,
     allow_external,
+    no_lock_probe,
     no_save,
     fmt,
     output,
 ) -> None:
-    """Evaluate whether a fix resolves a regression and what it costs (write/storage/concurrency).
+    """Evaluate whether a fix resolves a regression and what it costs (write/storage/locks/concurrency).
 
     Applies the candidate fix only in an isolated database (or, with
     --allow-external, a reversible index/ANALYZE fix that is dropped afterwards).
+    Passing --candidate more than once composes the candidates and verifies the
+    combined fix.
     """
     config = load_config(config_path)
-    if not (candidate_id or fix_sql or fix_file):
+    if not (candidate_ids or fix_sql or fix_file):
         raise StorageError(
             "No fix specified.",
             hint="Pass --candidate <id>, --sql 'CREATE INDEX ...', or --file path/to/fix.sql.",
         )
     query_list = resolve_queries(config, queries or None)
     with open_store(config) as store:
-        if candidate_id and store.get_fix_candidate(candidate_id) is None:
-            raise StorageError(
-                f"Fix candidate '{candidate_id}' not found.",
-                hint="Run 'planguard impact candidates' to list candidate ids.",
-            )
+        for candidate_id in candidate_ids:
+            if store.get_fix_candidate(candidate_id) is None:
+                raise StorageError(
+                    f"Fix candidate '{candidate_id}' not found.",
+                    hint="Run 'planguard impact candidates' to list candidate ids.",
+                )
         if impact_id and store.get_impact(impact_id) is None:
             raise StorageError(
                 f"Impact record '{impact_id}' not found.",
@@ -134,7 +193,7 @@ def verify_cmd(
             query_list,
             fix_sql=fix_sql,
             fix_file=fix_file,
-            fix_candidate_id=candidate_id,
+            fix_candidate_ids=list(candidate_ids) if candidate_ids else None,
             impact_id=impact_id,
             target_query_ids=list(query_ids) if query_ids else None,
             baseline_label=baseline_label,
@@ -145,6 +204,7 @@ def verify_cmd(
             write_sql=write_sql,
             write_iterations=write_iterations,
             allow_external=allow_external,
+            lock_probe=not no_lock_probe,
             store=store,
             persist=not no_save,
         )

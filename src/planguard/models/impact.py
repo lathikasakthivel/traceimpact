@@ -72,6 +72,73 @@ class QueryImpact(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class LockRisk(BaseModel):
+    """Static PostgreSQL lock / rewrite assessment for one DDL statement."""
+
+    statement: str = ""
+    operation: str = ""
+    table: Optional[str] = None
+    index: Optional[str] = None
+    lock_mode: str = ""  # e.g. ACCESS EXCLUSIVE, SHARE, SHARE UPDATE EXCLUSIVE
+    blocks: list[str] = Field(default_factory=list)  # reads | writes | DDL
+    rewrite: bool = False
+    concurrent: bool = False
+    duration: str = "short"  # short | medium | long (heuristic)
+    risk: str = "low"  # low | medium | high | critical
+    reason: str = ""
+    recommendation: str = ""
+    file: Optional[str] = None
+    line: Optional[int] = None
+
+
+class LockProbeResult(BaseModel):
+    """Empirical result of probing whether DDL waits on a concurrent writer."""
+
+    measured: bool = False
+    lock_timeout_ms: int = 200
+    blocked_writes: bool = False
+    contended: list[str] = Field(default_factory=list)
+    not_contended: list[str] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class SchemaDriftItem(BaseModel):
+    """One difference between the expected (migration) and live schema."""
+
+    operation: str
+    direction: str = "missing_in_live"  # missing_in_live | extra_in_live | different
+    table: Optional[str] = None
+    column: Optional[str] = None
+    index: Optional[str] = None
+    constraint: Optional[str] = None
+    expected: Optional[str] = None
+    actual: Optional[str] = None
+    risk: str = "medium"
+    reason: str = ""
+
+
+class SchemaDriftReport(BaseModel):
+    """Live schema introspection compared with the migration-reconstructed catalog."""
+
+    id: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    project: str = "planguard"
+    migrations_dir: Optional[str] = None
+    migrations_schema_version: str = ""
+    live_schema_version: str = ""
+    live_database: Optional[str] = None
+    server_version: Optional[str] = None
+    drifted: bool = False
+    items: list[SchemaDriftItem] = Field(default_factory=list)
+    expected_tables: list[str] = Field(default_factory=list)
+    live_tables: list[str] = Field(default_factory=list)
+    counts: dict[str, int] = Field(default_factory=dict)
+    summary: str = ""
+    notes: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class FixCandidate(BaseModel):
     """A candidate fix worth testing against the change (not yet verified)."""
 
@@ -113,6 +180,8 @@ class ImpactRecord(BaseModel):
     unaffected_query_ids: list[str] = Field(default_factory=list)
     changed_sql_queries: list[str] = Field(default_factory=list)
     fix_candidates: list[FixCandidate] = Field(default_factory=list)
+    lock_risks: list[LockRisk] = Field(default_factory=list)
+    dynamic_notes: list[str] = Field(default_factory=list)
     code_attribution: dict[str, Any] = Field(default_factory=dict)
     summary: str = ""
     counts: dict[str, int] = Field(default_factory=dict)
@@ -179,7 +248,53 @@ class ConcurrencyCostResult(BaseModel):
     latency_change_pct: Optional[float] = None
     before_throughput_qps: Optional[float] = None
     after_throughput_qps: Optional[float] = None
+    throughput_change_pct: Optional[float] = None
+    throughput_regressed: bool = False
     notes: list[str] = Field(default_factory=list)
+
+
+class CompositionMember(BaseModel):
+    """One fix candidate participating in a composed fix."""
+
+    candidate_id: Optional[str] = None
+    kind: str = ""
+    title: str = ""
+    sql: str = ""
+    tables: list[str] = Field(default_factory=list)
+    creates_indexes: list[str] = Field(default_factory=list)
+    drops_indexes: list[str] = Field(default_factory=list)
+    analyzes_tables: list[str] = Field(default_factory=list)
+    target_queries: list[str] = Field(default_factory=list)
+    risk: str = "low"
+
+
+class CompositionIssue(BaseModel):
+    """An interaction found while composing multiple fix candidates."""
+
+    severity: str = "warning"  # warning | error
+    kind: str = ""
+    message: str = ""
+    member_ids: list[str] = Field(default_factory=list)
+    identifier: Optional[str] = None
+
+
+class CompositionResult(BaseModel):
+    """Multi-fix composition plan: compatibility, redundancy and combined SQL."""
+
+    id: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    members: list[CompositionMember] = Field(default_factory=list)
+    combined_sql: str = ""
+    compatible: bool = True
+    issues: list[CompositionIssue] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    redundant_members: list[str] = Field(default_factory=list)
+    interactions: list[str] = Field(default_factory=list)
+    expected_effects: list[str] = Field(default_factory=list)
+    target_queries: list[str] = Field(default_factory=list)
+
+    def errors(self) -> list[CompositionIssue]:
+        return [issue for issue in self.issues if issue.severity == "error"]
 
 
 class VerificationResult(BaseModel):
@@ -190,6 +305,8 @@ class VerificationResult(BaseModel):
     project: str = "planguard"
     impact_id: Optional[str] = None
     fix_candidate_id: Optional[str] = None
+    fix_candidate_ids: list[str] = Field(default_factory=list)
+    composition: Optional[CompositionResult] = None
     fix_title: str = ""
     fix_sql: str = ""
     migration_file: Optional[str] = None
@@ -212,6 +329,8 @@ class VerificationResult(BaseModel):
     write_cost: WriteCostResult = Field(default_factory=WriteCostResult)
     storage_costs: list[StorageCostResult] = Field(default_factory=list)
     concurrency_cost: ConcurrencyCostResult = Field(default_factory=ConcurrencyCostResult)
+    lock_risks: list[LockRisk] = Field(default_factory=list)
+    lock_probe: LockProbeResult = Field(default_factory=LockProbeResult)
     tradeoffs: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)

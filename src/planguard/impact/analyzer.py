@@ -34,9 +34,10 @@ from planguard.impact.catalog import (
     build_catalog,
     diff_catalogs,
     migration_sources_from_paths,
-    parse_migration_text,
+    parse_migration_text_with_notes,
     schema_version,
 )
+from planguard.impact.locks import analyze_lock_risks
 from planguard.models.benchmark import BenchmarkRun
 from planguard.models.impact import (
     ImpactChange,
@@ -139,6 +140,7 @@ class MigrationPlan:
     current_schema_version: str = ""
     mode: str = "none"  # base-ref | changed-files | latest | none
     notes: list[str] = field(default_factory=list)
+    dynamic_notes: list[str] = field(default_factory=list)
 
 
 def _filter_migration_paths(paths: list[Path], config: Config) -> list[Path]:
@@ -387,6 +389,15 @@ def _impact_change_from_delta(delta: CatalogDelta, parsed_changed: list[ParsedCh
         reason += f" Index columns: {', '.join(delta.columns)}."
     if operation == "column_type_changed":
         reason += f" {details.get('from', '?')} → {details.get('to', '?')}."
+    if located is not None and located.dynamic:
+        details["dynamic"] = True
+        reason += " Recovered from dynamic/conditional migration SQL, so it may not execute on every run."
+    if located is not None and located.conditional:
+        details["conditional"] = located.conditional
+        if not located.dynamic:
+            reason += f" Guarded by {located.conditional}."
+    if located is not None and located.source_statement:
+        details["source_statement"] = located.source_statement
     return ImpactChange(
         operation=operation,
         table=table,
@@ -489,6 +500,15 @@ def _raw_fallback_changes(
         covered_keys.add(key)
         reason = _RISK_REASONS.get(operation, f"Schema operation: {operation}.")
         details = dict(change.details or {})
+        if item.dynamic:
+            details["dynamic"] = True
+            reason += " Recovered from dynamic/conditional migration SQL, so it may not execute on every run."
+        if item.conditional:
+            details["conditional"] = item.conditional
+            if not item.dynamic:
+                reason += f" Guarded by {item.conditional}."
+        if item.source_statement:
+            details["source_statement"] = item.source_statement
         results.append(
             ImpactChange(
                 operation=operation,
@@ -538,13 +558,17 @@ def _raw_fallback_changes(
     return results
 
 
-def _build_impact_changes(plan: MigrationPlan, root: Path) -> tuple[list[ImpactChange], list[str]]:
+def _build_impact_changes(
+    plan: MigrationPlan, root: Path
+) -> tuple[list[ImpactChange], list[str], list]:
     previous_catalog = build_catalog(plan.previous_sources)
     current_catalog = build_catalog(plan.current_sources)
     deltas = diff_catalogs(previous_catalog, current_catalog)
 
     parsed_changed: list[ParsedChange] = []
     changed_rels: list[str] = []
+    dynamic_notes: list[str] = []
+    lock_risks: list = []
     for path in plan.changed_files:
         rel = _norm_path(path, root)
         changed_rels.append(rel)
@@ -552,7 +576,12 @@ def _build_impact_changes(plan: MigrationPlan, root: Path) -> tuple[list[ImpactC
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        parsed_changed.extend(parse_migration_text(text, file=rel))
+        file_changes, notes = parse_migration_text_with_notes(text, file=rel)
+        parsed_changed.extend(file_changes)
+        for note in notes:
+            dynamic_notes.append(f"{rel}: {note}")
+        lock_risks.extend(analyze_lock_risks(text, file=rel))
+    plan.dynamic_notes = list(dict.fromkeys(dynamic_notes))
 
     changes = [_impact_change_from_delta(delta, parsed_changed) for delta in deltas]
     changes.extend(_raw_fallback_changes(parsed_changed, changes))
@@ -562,7 +591,7 @@ def _build_impact_changes(plan: MigrationPlan, root: Path) -> tuple[list[ImpactC
         changes.extend(_raw_fallback_changes(parsed_changed, []))
     changes = _dedupe_renames(changes)
     changes.sort(key=lambda c: (-c.risk_score, c.operation, c.table or "", c.index or ""))
-    return changes, changed_rels
+    return changes, changed_rels, lock_risks
 
 
 # ---------------------------------------------------------------------------
@@ -834,7 +863,7 @@ def analyze_impact(
             head_ref=head_ref,
             include_latest=include_latest,
         )
-    changes, migration_rels = _build_impact_changes(plan, root)
+    changes, migration_rels, lock_risks = _build_impact_changes(plan, root)
     migration_rel_set = set(migration_rels)
 
     git = collect_git_info(root)
@@ -1006,6 +1035,8 @@ def analyze_impact(
         affected_queries=query_impacts,
         unaffected_query_ids=sorted(unaffected),
         changed_sql_queries=changed_sql_queries,
+        lock_risks=lock_risks,
+        dynamic_notes=list(plan.dynamic_notes),
         code_attribution=code_summary,
         metadata={
             "migration_plan": {
@@ -1013,6 +1044,7 @@ def analyze_impact(
                 "all_files": [_norm_path(p, root) for p in plan.all_files],
                 "changed_files": migration_rels,
                 "notes": plan.notes,
+                "dynamic_notes": list(plan.dynamic_notes),
                 "previous_schema_version": plan.previous_schema_version,
                 "current_schema_version": plan.current_schema_version,
             },

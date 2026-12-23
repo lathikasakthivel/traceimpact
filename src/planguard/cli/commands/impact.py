@@ -8,9 +8,10 @@ from rich.table import Table
 
 from planguard.cli.helpers import console, open_store, print_json, resolve_queries
 from planguard.config import load_config
-from planguard.errors import StorageError
+from planguard.errors import RegressionDetected, StorageError
 from planguard.impact.analyzer import analyze_impact
-from planguard.models.impact import ImpactRecord
+from planguard.impact.composition import compose_fix_candidates
+from planguard.models.impact import CompositionResult, ImpactRecord
 
 
 def _ref_text(ref) -> str:
@@ -60,6 +61,33 @@ def render_impact(record: ImpactRecord, *, show_sql: bool = True) -> None:
                 escape(change.reason),
             )
         console.print(table)
+
+    if record.lock_risks:
+        ltable = Table(title="DDL lock / rewrite risk", header_style="bold")
+        ltable.add_column("Operation")
+        ltable.add_column("Target")
+        ltable.add_column("Lock mode")
+        ltable.add_column("Blocks")
+        ltable.add_column("Rewrite")
+        ltable.add_column("Risk")
+        ltable.add_column("Recommendation", overflow="fold")
+        for risk in record.lock_risks:
+            target = risk.index or risk.table or ""
+            if risk.index and risk.table:
+                target = f"{risk.table}.{risk.index}"
+            ltable.add_row(
+                escape(risk.operation),
+                escape(target),
+                escape(risk.lock_mode),
+                escape(", ".join(risk.blocks)),
+                "yes" if risk.rewrite else "no",
+                escape(risk.risk),
+                escape(risk.recommendation),
+            )
+        console.print(ltable)
+    if record.dynamic_notes:
+        for note in record.dynamic_notes:
+            console.print(f"[yellow]dynamic SQL:[/yellow] {escape(str(note))}")
 
     if record.affected_queries:
         qtable = Table(title="Affected queries (priority order)", header_style="bold")
@@ -247,6 +275,75 @@ def impact_candidates_cmd(impact_id, config_path, as_json) -> None:
             console.print("  sql: " + escape(" ".join(candidate.sql.split())))
 
 
+def render_composition(result: CompositionResult) -> None:
+    """Print a multi-fix composition plan."""
+    status = "[green]compatible[/green]" if result.compatible else "[red]incompatible[/red]"
+    console.print(f"[bold]Fix composition[/bold] {escape(result.id)} — {status}")
+    for interaction in result.interactions:
+        console.print("  - " + escape(interaction))
+    for note in result.warnings:
+        console.print(f"  [yellow]warning:[/yellow] {escape(note)}")
+    if result.members:
+        table = Table(title="Members", header_style="bold")
+        table.add_column("Candidate")
+        table.add_column("Kind")
+        table.add_column("Title", overflow="fold")
+        table.add_column("Creates")
+        table.add_column("Drops")
+        table.add_column("Analyzes")
+        for member in result.members:
+            marker = " (redundant)" if member.candidate_id and member.candidate_id in result.redundant_members else ""
+            table.add_row(
+                escape((member.candidate_id or member.title or "?") + marker),
+                escape(member.kind),
+                escape(member.title),
+                escape(", ".join(member.creates_indexes)),
+                escape(", ".join(member.drops_indexes)),
+                escape(", ".join(member.analyzes_tables)),
+            )
+        console.print(table)
+    if result.combined_sql:
+        console.print("[bold]Combined SQL:[/bold]")
+        console.print(escape(result.combined_sql.strip()))
+
+
+@impact_group.command("compose")
+@click.argument("candidate_ids", nargs=-1, required=True)
+@click.option("--config", "config_path", type=click.Path(), default=None)
+@click.option("--json", "as_json", is_flag=True)
+@click.option("--output", "-o", default=None, help="Write JSON output to a file.")
+def impact_compose_cmd(candidate_ids, config_path, as_json, output) -> None:
+    """Compose multiple fix candidates into one ordered, conflict-checked SQL plan."""
+    config = load_config(config_path)
+    with open_store(config) as store:
+        candidates = []
+        for candidate_id in candidate_ids:
+            candidate = store.get_fix_candidate(candidate_id)
+            if candidate is None:
+                raise StorageError(
+                    f"Fix candidate '{candidate_id}' not found.",
+                    hint="Run 'planguard impact candidates' to list candidate ids.",
+                )
+            candidates.append(candidate)
+    result = compose_fix_candidates(candidates)
+    if as_json or output:
+        payload = result.model_dump_json(indent=2)
+        if output:
+            from pathlib import Path
+
+            target = Path(output)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload + "\n", encoding="utf-8")
+            console.print(f"[green]Composition written to[/green] {target}")
+        else:
+            print(payload)
+    else:
+        render_composition(result)
+    if not result.compatible:
+        errors = "; ".join(issue.message for issue in result.errors())
+        raise RegressionDetected(f"Fix candidates cannot be composed: {errors}")
+
+
 @impact_group.command("delete")
 @click.argument("impact_id")
 @click.option("--config", "config_path", type=click.Path(), default=None)
@@ -260,4 +357,4 @@ def impact_delete_cmd(impact_id, config_path) -> None:
     console.print(f"[green]Deleted impact record[/green] {escape(impact_id)}")
 
 
-__all__ = ["impact_group", "render_impact"]
+__all__ = ["impact_group", "render_composition", "render_impact"]

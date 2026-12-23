@@ -1,7 +1,7 @@
 """Provider-neutral CI reporting interfaces.
 
-Only GitHub is implemented today. Other providers (GitLab, Bitbucket, ...)
-can be added by implementing :class:`CiProvider` and registering it in
+GitHub and GitLab are implemented. Other providers (Bitbucket, ...) can be
+added by implementing :class:`CiProvider` and registering it in
 :func:`get_provider` without touching the check workflow.
 """
 
@@ -105,6 +105,10 @@ def get_provider(context: PrContext, config: Config) -> CiProvider:
         from planguard.ci.github import GitHubProvider
 
         return GitHubProvider(context, config)
+    if context.provider == "gitlab":
+        from planguard.ci.gitlab import GitLabProvider
+
+        return GitLabProvider(context, config)
     if context.provider == "none":
         return NoopProvider()
     return LocalProvider()

@@ -705,7 +705,13 @@ class SQLiteStore:
                     result.model_dump_json(),
                 ),
             )
-            if result.fix_candidate_id:
+            candidate_ids = list(
+                dict.fromkeys(
+                    ([result.fix_candidate_id] if result.fix_candidate_id else [])
+                    + [cid for cid in result.fix_candidate_ids if cid]
+                )
+            )
+            if candidate_ids:
                 status = {
                     "resolved": "verified_resolved",
                     "partially_resolved": "verified_partially_resolved",
@@ -713,10 +719,12 @@ class SQLiteStore:
                     "worse": "verified_worse",
                     "inconclusive": "inconclusive",
                 }.get(result.verdict, "inconclusive")
-                row = cur.execute(
-                    "SELECT data FROM fix_candidates WHERE id = ?", (result.fix_candidate_id,)
-                ).fetchone()
-                if row is not None:
+                for candidate_id in candidate_ids:
+                    row = cur.execute(
+                        "SELECT data FROM fix_candidates WHERE id = ?", (candidate_id,)
+                    ).fetchone()
+                    if row is None:
+                        continue
                     candidate = FixCandidate.model_validate(json.loads(row["data"]))
                     candidate.status = status
                     candidate.verification_id = result.id

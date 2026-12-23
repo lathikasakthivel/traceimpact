@@ -14,9 +14,10 @@ from planguard.git_utils import collect_git_info, is_git_repo, merge_base
 
 @dataclass
 class PrContext:
-    provider: str = "local"  # github | local | none
+    provider: str = "local"  # github | gitlab | local | none
     event_name: Optional[str] = None
     repository: Optional[str] = None
+    project_id: Optional[str] = None
     pr_number: Optional[int] = None
     base_ref: Optional[str] = None
     head_ref: Optional[str] = None
@@ -48,6 +49,7 @@ class PrContext:
             "provider": self.provider,
             "event_name": self.event_name,
             "repository": self.repository,
+            "project_id": self.project_id,
             "pr_number": self.pr_number,
             "base_ref": self.base_ref,
             "head_ref": self.head_ref,
@@ -99,6 +101,33 @@ def detect_pr_context(
         or env.get("GITHUB_REPOSITORY")
         or env.get("GITHUB_EVENT_NAME")
     )
+    is_gitlab = not is_github and (
+        str(env.get("GITLAB_CI", "")).lower() == "true"
+        or str(env.get("CI_SERVER_NAME", "")).lower() == "gitlab"
+        or (bool(env.get("CI_PROJECT_PATH")) and bool(env.get("CI_SERVER_URL")))
+    )
+
+    if is_gitlab:
+        context.event_name = env.get("CI_PIPELINE_SOURCE") or env.get("CI_MERGE_REQUEST_EVENT_TYPE")
+        context.repository = env.get("CI_PROJECT_PATH")
+        context.project_id = env.get("CI_PROJECT_ID")
+        context.actor = env.get("CI_PIPELINE_USER_LOGIN") or env.get("GITLAB_USER_LOGIN")
+        context.run_id = env.get("CI_PIPELINE_ID") or env.get("CI_JOB_ID")
+        context.server_url = env.get("CI_SERVER_URL") or "https://gitlab.com"
+        context.api_url = env.get("CI_API_V4_URL") or context.server_url.rstrip("/") + "/api/v4"
+        context.token = (
+            env.get("PLANGUARD_GITLAB_TOKEN")
+            or env.get("GITLAB_TOKEN")
+            or env.get("GL_TOKEN")
+        )
+        context.head_sha = env.get("CI_COMMIT_SHA") or context.head_sha
+        context.base_ref = env.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME") or context.base_ref
+        context.head_ref = env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME") or env.get("CI_COMMIT_REF_NAME") or context.head_ref
+        iid = env.get("CI_MERGE_REQUEST_IID")
+        if iid and str(iid).isdigit():
+            context.pr_number = int(iid)
+            context.is_pull_request = True
+        context.base_sha = env.get("CI_MERGE_REQUEST_DIFF_BASE_SHA") or env.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA") or context.base_sha
 
     if is_github:
         context.event_name = event_name
@@ -152,8 +181,13 @@ def detect_pr_context(
         context.head_ref = env["PLANGUARD_HEAD_REF"]
     if not context.repository and env.get("PLANGUARD_REPOSITORY"):
         context.repository = env["PLANGUARD_REPOSITORY"]
+    if not context.project_id and env.get("PLANGUARD_PROJECT_ID"):
+        context.project_id = env["PLANGUARD_PROJECT_ID"]
     if not context.token:
-        context.token = env.get("PLANGUARD_GITHUB_TOKEN")
+        if is_gitlab:
+            context.token = env.get("PLANGUARD_GITLAB_TOKEN")
+        else:
+            context.token = env.get("PLANGUARD_GITHUB_TOKEN")
 
     root = Path(cwd) if cwd else Path(config.project_root if config and config.project_root else Path.cwd())
     if not context.head_sha and is_git_repo(root):
@@ -173,11 +207,24 @@ def detect_pr_context(
         context.provider = "local"
     elif configured == "github":
         context.provider = "github"
+    elif configured == "gitlab":
+        context.provider = "gitlab"
     else:  # auto
-        context.provider = "github" if (context.repository and context.token) else "local"
+        if context.repository and context.token:
+            context.provider = "gitlab" if is_gitlab else "github"
+        else:
+            context.provider = "local"
 
     if context.provider == "github" and not context.token:
         context.notes.append("GitHub provider selected but no token was found; publishing will be skipped.")
+    if context.provider == "gitlab" and not context.token:
+        context.notes.append(
+            "GitLab provider selected but no token was found (set PLANGUARD_GITLAB_TOKEN); publishing will be skipped."
+        )
+    if context.provider == "local" and is_gitlab:
+        context.notes.append(
+            "Running locally against GitLab CI (set PLANGUARD_GITLAB_TOKEN to publish commit statuses/MR notes)."
+        )
     if context.provider == "local" and is_github:
         context.notes.append("Running locally against GitHub Actions environment (set GITHUB_TOKEN to publish checks/comments).")
     return context

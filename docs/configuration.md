@@ -50,7 +50,9 @@ CI without exporting them manually.
 | `PLANGUARD_TEST_DATABASE_URL` | integration tests | PostgreSQL maintenance URL for `tests/integration`. |
 | `GITHUB_ACTIONS`, `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY`, `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_BASE_REF`, `GITHUB_HEAD_REF`, `GITHUB_SERVER_URL`, `GITHUB_API_URL`, `GITHUB_RUN_ID`, `GITHUB_ACTOR` | `check` | GitHub Actions / PR context detection. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `check` | Token used to publish the Check run and PR comment. |
-| `PLANGUARD_BASE_REF`, `PLANGUARD_HEAD_REF`, `PLANGUARD_PR_NUMBER`, `PLANGUARD_REPOSITORY`, `PLANGUARD_GITHUB_TOKEN` | `check` | Local/offline overrides for simulating a PR context. |
+| `GITLAB_CI`, `CI_SERVER_NAME`, `CI_SERVER_URL`, `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_PROJECT_PATH`, `CI_COMMIT_SHA`, `CI_COMMIT_REF_NAME`, `CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`, `CI_PIPELINE_SOURCE`, `GITLAB_USER_LOGIN` | `check` | GitLab CI / merge-request context detection. |
+| `PLANGUARD_GITLAB_TOKEN` / `GITLAB_TOKEN` / `GL_TOKEN` | `check` | Token used to publish the GitLab commit status and merge-request note (`PLANGUARD_GITLAB_TOKEN` takes precedence). |
+| `PLANGUARD_BASE_REF`, `PLANGUARD_HEAD_REF`, `PLANGUARD_PR_NUMBER`, `PLANGUARD_REPOSITORY`, `PLANGUARD_PROJECT_ID`, `PLANGUARD_GITHUB_TOKEN`, `PLANGUARD_GITLAB_TOKEN` | `check` | Local/offline overrides for simulating a PR context. |
 
 Database URL precedence: `--db URL` → `database.url` → `PLANGUARD_DATABASE_URL`
 → `DATABASE_URL`.
@@ -116,7 +118,7 @@ regression:
 
 code:
   roots: ["."]                       # directories/files scanned by `planguard code`
-  languages: ["python"]
+  languages: ["python"]              # python, csharp (aliases: c#, cs, dotnet, efcore)
   exclude: [".venv", "venv", "node_modules", ".git", "build", "dist", ".planguard"]
 
 isolation:
@@ -132,10 +134,10 @@ ci:
   report: planguard-report.html
   json_report: planguard-report.json
   markdown_report: planguard-report.md
-  provider: auto                     # auto | github | local | none
-  check_name: PlanGuard              # GitHub Check run name
-  publish_check: true                # publish the Check run (GitHub provider)
-  publish_comment: true              # publish/update the PR summary comment (GitHub provider)
+  provider: auto                     # auto | github | gitlab | local | none
+  check_name: PlanGuard              # GitHub Check run / GitLab commit status name
+  publish_check: true                # publish the Check run (GitHub) / commit status (GitLab)
+  publish_comment: true              # publish/update the PR/MR summary comment or note
   changed_queries_only: true         # check benchmarks only affected queries when true
 ```
 
@@ -228,8 +230,12 @@ changing individual thresholds.
 
 Used by `planguard code extract` and `planguard code map`. `roots` may be
 directories or files relative to the project root; `exclude` directory names
-are skipped while walking. Only `python` is supported as a language in this
-release.
+are skipped while walking. Supported `languages` are `python` (default) and
+`csharp` (aliases `c#`, `cs`, `dotnet`, `efcore`). Python extraction includes
+raw SQL, Django `raw()`, SQLAlchemy/Django builder reconstruction for common
+patterns and refusal of untranslatable builders; C# extraction covers EF Core
+raw/interpolated SQL and common LINQ chains. `planguard init` adds `csharp` to
+generated configs when a C#/.NET project is detected.
 
 ### `isolation`
 
@@ -256,13 +262,19 @@ PlanGuard creates the throw-away database on the same server.
   root). They write all three formats unless disabled with `--no-html`,
   `--no-json` or `--no-markdown`.
 - `provider` selects the PR/check reporting provider: `auto` (default) uses
-  GitHub when a repository and token are present in the environment, otherwise
-  local; `github` forces GitHub; `local` prints the Markdown summary only;
-  `none` disables provider resolution. Local runs never make network calls.
-- `check_name` is the GitHub Check run name (default `PlanGuard`).
-- `publish_check` / `publish_comment` toggle Check run and idempotent PR
-  comment publishing. Publishing requires `checks: write` and
-  `pull-requests: write`; `--no-publish` disables both for one run.
+  GitHub when a GitHub repository and token (`GITHUB_TOKEN`/`GH_TOKEN`) are
+  present, GitLab when GitLab CI context and a token
+  (`PLANGUARD_GITLAB_TOKEN`/`GITLAB_TOKEN`/`GL_TOKEN`) are present, otherwise
+  local; `github` and `gitlab` force a provider; `local` prints the Markdown
+  summary only; `none` disables provider resolution. Local runs never make
+  network calls.
+- `check_name` is the GitHub Check run name and the GitLab commit status name
+  (default `PlanGuard`).
+- `publish_check` / `publish_comment` toggle Check run/commit status and
+  idempotent PR comment/MR note publishing. GitHub requires `checks: write` and
+  `pull-requests: write`; GitLab requires a token with `api` scope. The
+  summary/comment marker is `<!-- planguard:summary -->` in both providers.
+  `--no-publish` disables both for one run.
 - `changed_queries_only: true` (default) makes `planguard check` benchmark only
   queries affected by the detected changes; set to `false` to always benchmark
   the full configured workload. `--all-queries` and `--no-impact` also bypass

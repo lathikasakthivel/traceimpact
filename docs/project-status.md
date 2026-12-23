@@ -1,7 +1,7 @@
 # Project status
 
-**Version:** `0.2.0` (alpha)
-**State:** implementation and internal validation complete; **final
+**Version:** `0.3.0` (alpha)
+**State:** Stage 3 implementation and internal validation complete; **final
 end-to-end acceptance testing and production-readiness sign-off are pending**.
 
 This document is the honest inventory of what is implemented, what is
@@ -10,13 +10,17 @@ checklist for the final testing phase. Nothing in this repository should be
 read as a production-readiness claim until the handoff checklist at the end
 has been executed and signed off.
 
-0.2.0 adds Stage 2: zero-friction discovery/onboarding (`scan`, rewritten
-`init`), a persistent version-aware change-impact engine (`impact`), a
-counterfactual fix-verification command (`verify`), and PR-aware CI reporting
-(`check` with GitHub Checks API + idempotent PR comment). The earlier 0.1.0
-core (plans, isolated benchmarks, statistical regression scoring, baselines,
-index advisor/testing, workload profiling, code extraction/mapping, reports,
-API) is unchanged.
+0.3.0 adds Stage 3 on top of the 0.2.0 Stage 2 base: live schema
+introspection and drift detection (`planguard drift`, including isolated
+`--replay`), dynamic/conditional migration analysis, SQLAlchemy/Django/EF Core
+ORM SQL reconstruction plus C# extraction, multi-fix composition
+(`planguard impact compose`, repeated `--candidate` on `verify`),
+lock/rewrite-aware and throughput-aware verification with an empirical lock
+probe, GitLab commit-status/MR-note publishing, and packaging/release
+automation (dynamic version, PEP 639 metadata, `python -m planguard`, trusted
+publishing workflow). The earlier 0.1.0 core and 0.2.0 Stage 2 features
+(discovery, impact, verification, PR-aware `check`, GitHub Checks/PR comment)
+remain.
 
 ---
 
@@ -69,12 +73,15 @@ with documented limitations.
 |---|---|---|
 | Versioned schema catalog from ordered migrations | Done | `impact/catalog.py`: tables, columns, indexes, constraints; `schema_version` content hash; base-ref files read via git. |
 | Catalog diffing (dropped/added indexes with table/columns/definition, type changes, constraints, renames) | Done | Recovers the table/columns/definition that a standalone `DROP INDEX` lacks. |
+| Dynamic/conditional migration analysis | Done | `impact/dynamic.py` literal-masks procedural bodies, finds the innermost `IF`/`ELSIF`/`ELSEIF`/`WHEN`/`ELSE` guard before each DDL/`EXECUTE`, skips `END IF`, and annotates catalog/changes with notes and conditional/dynamic fields. Heuristic, not an execution engine. |
+| Live schema introspection and drift detection | Done | `DatabaseAdapter.introspect_catalog()` reads PostgreSQL tables/columns/constraints/indexes for selected schemas; `planguard drift` compares migration expectations with the live schema, masks DSN passwords, supports `--replay` (isolated scratch/docker migrations introspection, never mutating the target), `--schema`, `--migration`, JSON/file output, `--no-fail` and exit `10`. Verified against local PostgreSQL 16.11. |
 | Migration planning relative to base ref / explicit files / latest | Done | Handles explicit changed-file sets without falling back to latest; no-changed-migration case keeps a non-empty schema version. |
 | Change attribution across migrations, SQL files and Python code | Done | Reuses `parse_schema_changes`, `extract_dependencies`, `map_queries_to_code`, `attribute_changes`, `parse_unified_diff`; produces affected queries with reasons, source references and affected tables/columns/indexes/constraints. |
 | Re-benchmarking priority / risk ranking | Done | Risk level, priority and reasons per affected query. |
 | Fix candidate generation | Done | `restore_index` (recovered definition), `create_index` (index advisor), `analyze`; deterministic ids tied to the impact id; hypotheses only, never applied automatically. |
+| Multi-fix composition | Done | `impact/composition.py` detects compatible/incompatible members (duplicate/conflicting index definitions and names), redundant members, interactions, warnings, expected effects and combined SQL; `impact compose` prints/JSON output and exits `10` when incompatible. |
 | Persistent impact records | Done | SQLite tables `impacts`, `fix_candidates`, `verifications`; content-addressed id from schema versions, commit, query fingerprints and changes; re-save preserves candidate verification status. |
-| `planguard impact analyze|list|show|candidates|delete` | Done | Human and JSON output; `--no-save`, `--no-code`, explicit `--migration`/`--changed-file`/`--base`. |
+| `planguard impact analyze|list|show|candidates|compose|delete` | Done | Human and JSON output; `--no-save`, `--no-code`, explicit `--migration`/`--changed-file`/`--base`. |
 | REST endpoints for impacts/candidates/verifications | Done | See `docs/architecture.md`. |
 
 ### Counterfactual verification
@@ -83,9 +90,10 @@ with documented limitations.
 |---|---|---|
 | `planguard verify` before/after measurement vs stored baseline | Done | Target from candidate, impact record, `--query` or config; baseline from `--baseline`/`ci.baseline`; applies fix in scratch/docker isolation and compares both states with `compare_query`. |
 | Verdicts: `resolved`, `partially_resolved`, `not_resolved`, `worse`, `inconclusive` | Done | Exit `0` for resolved/inconclusive, `10` for partially/not resolved/worse. |
-| Read/write/storage/concurrency trade-offs | Done / Partial | Storage estimate + actual `pg_relation_size` where available; optional empirical write cost via `--write-sql`; optional concurrent load probe via `--concurrency`. Concurrency probe measures latency at fixed workers, not throughput/lock waits. |
-| Persistence and candidate status updates | Done | Saves verification and updates candidate status (`verified_resolved`, `verified_partially_resolved`, `verified_not_resolved`, `verified_worse`, `inconclusive`). |
-| External-target safety (`--allow-external`) | Done | In `mode: none`, refuses unless explicitly allowed; accepts only reversible `CREATE INDEX`/`ANALYZE`, refuses `CREATE INDEX ... IF NOT EXISTS` when the index already exists, drops created indexes afterwards; external mode does not run migrations/seed. |
+| Multi-fix verification | Done | Repeated `--candidate` composes candidates, refuses incompatible compositions (exit `10`, target untouched), verifies the combined fix and stores composition details. |
+| Read/write/storage/lock/throughput trade-offs | Done / Partial | Storage estimate + actual `pg_relation_size` where available; optional empirical write cost via `--write-sql`; optional concurrent load probe via `--concurrency` recording latency and throughput (QPS) before/after and flagging throughput regressions. Static DDL lock/rewrite risk classification plus an empirical isolated lock-contention probe (`--no-lock-probe` to disable). No open-loop arrival model, deadlock analysis or production-like write mixes. |
+| Persistence and candidate status updates | Done | Saves verification (including composed candidate ids, lock risks/probe, throughput) and updates candidate status (`verified_resolved`, `verified_partially_resolved`, `verified_not_resolved`, `verified_worse`, `inconclusive`). |
+| External-target safety (`--allow-external`) | Done | In `mode: none`, refuses unless explicitly allowed; accepts only reversible `CREATE INDEX`/`ANALYZE`, refuses `CREATE INDEX ... IF NOT EXISTS` when the index already exists, drops created indexes afterwards; external mode does not run migrations/seed. The lock probe only runs in isolated modes. |
 
 ### Execution plans and adapters
 
@@ -94,7 +102,7 @@ with documented limitations.
 | `PlanIR` database-agnostic plan model (`PlanNode` tree, buffers, costs, actuals, estimates, filters, keys) | Done | PostgreSQL node type names are used as the initial vocabulary. |
 | PostgreSQL JSON plan parser (`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`) | Done | Fixtures cover index scan, seq scan, nested loop, hash join, parallel, sort spill, regressed/improved. |
 | `DatabaseAdapter` abstract interface + adapter registry | Done | Only PostgreSQL ships. |
-| PostgreSQL adapter: `explain`, `measure` (rollback-only), `execute`/`execute_script` (commit, setup only), `list_tables`, `list_indexes`, `relation_stats`, `has_extension`, `measure_write_cost`, `explain_with_hypothetical` (HypoPG) | Done | `explain_with_hypothetical` live path unverified here (see gaps). |
+| PostgreSQL adapter: `explain`, `measure` (rollback-only), `execute`/`execute_script` (commit, setup only), `list_tables`, `list_indexes`, `relation_stats`, `introspect_catalog` (tables/columns/constraints/indexes for selected schemas), `has_extension`, `measure_write_cost`, `explain_with_hypothetical` (HypoPG) | Done | `explain_with_hypothetical` live path unverified here (see gaps). `introspect_catalog` verified against live PostgreSQL 16.11 in Stage 3 integration tests. |
 
 ### Benchmarking
 
@@ -153,7 +161,8 @@ with documented limitations.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Python AST extraction of raw DB-API `execute()`, SQLAlchemy `text()`, Django `objects.raw()`, generic helper calls with SQL literals, ORM builder markers, qid tags in SQL or nearby comments | Done | Python only. |
+| Python AST extraction of raw DB-API `execute()`, SQLAlchemy `text()`, Django `objects.raw()`, generic helper calls with SQL literals, qid tags in SQL or nearby comments; representative PostgreSQL SQL reconstructed for common SQLAlchemy `select()`/`query()` and Django QuerySet chains; conservative refusal when a builder chain is not translatable | Done | Python extractor + builder reconstruction are unit-tested; refusal covers untranslatable projections/filters/joins/order/group/having/limit/offset/distinct/expressions, Django positional args, `Q` objects, unknown lookups, relation traversal and annotations. |
+| C# / Entity Framework Core extraction: raw/interpolated SQL (`FromSqlRaw`, `ExecuteSqlRaw`, `SqlQueryRaw`, …) and LINQ chains reconstructed to SQL | Done | `code.languages` supports `csharp` (aliases `c#`, `cs`, `dotnet`, `efcore`); refuses unsupported calls, leftover lambda parameters, interpolated-string predicates, unparseable `OrderBy`/`Select`, non-integer `Take`/`Skip` and non-literal `Find` args. Unit-tested only (no live .NET runtime). |
 | `code map` by qid first, then SQL fingerprint | Done | Verified on the demo (6/6 queries mapped). |
 | `tag_sql`, `strip_qid`, unified-diff parsing and change-to-query attribution | Done | Used by the impact engine and `planguard check`; diff attribution is no longer library-only. |
 
@@ -161,45 +170,46 @@ with documented limitations.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Provider-neutral CI layer (`planguard/ci/`) | Done | `PrContext`, provider resolution, `CheckProvider` interface; GitHub implemented, local/no-op fallback. |
-| GitHub Actions/PR context detection | Done | `GITHUB_*` + event payload; `PLANGUARD_*` overrides for local simulation; `ci.provider` = `auto|github|local|none`. |
+| Provider-neutral CI layer (`planguard/ci/`) | Done | `PrContext`, provider resolution, `CiProvider` interface; GitHub and GitLab implemented via a shared stdlib HTTP transport (`ci/http.py`), local/no-op fallback. |
+| GitHub Actions/PR context detection | Done | `GITHUB_*` + event payload; `PLANGUARD_*` overrides for local simulation; `ci.provider` = `auto|github|gitlab|local|none`. |
 | Changed-query selection for PRs | Done | Changed files from merge-base diff + uncommitted/untracked; migration/SQL/code attribution; selection modes `changed`, `none`, `all`; base-ref-missing falls back to `all` with a note. |
 | `planguard check` PR/local check | Done | Benchmarks only affected queries, filters baselines to them, compares against target baseline, writes HTML/JSON/Markdown reports, exits `10` on policy failure. `--all-queries`/`--no-impact`/`ci.changed_queries_only: false` benchmark all. |
 | GitHub Checks API publishing | Done (unit-tested with stubbed transport; not live-tested) | Stdlib `urllib`; creates/updates a Check run named by `ci.check_name`; requires `checks: write`. |
 | Idempotent PR summary comment | Done (unit-tested with stubbed transport; not live-tested) | Updates the existing comment marked `<!-- planguard:summary -->`; requires `pull-requests: write`; Markdown summary also available locally/`--format json`. |
 | Composite action (`action.yml`) and reusable workflow (`.github/workflows/planguard-gate.yml`) | Done (not run on GitHub-hosted runners yet) | Default `mode: check`; `mode: gate` kept for full-workload gating; inputs for `publish`, `base-ref`, `all-queries`, `fail-on`, `baseline-file`, etc.; workflow permissions include `checks: write`, `pull-requests: write`; `fetch-depth: 0`. |
-| GitLab CI usage | Done (local provider only) | `check --no-publish` selects changed queries via git, writes reports and prints the summary; no GitLab MR publishing provider yet. |
+| GitLab CI context and publishing | Done (unit-tested with stubbed transport; not live-tested) | `ci/context.py` detects `GITLAB_CI`/`CI_*` context and MR IID/target branch; `ci/gitlab.py` posts a commit status (`ci.check_name`) and creates/updates one merge-request note containing `<!-- planguard:summary -->`; token from `PLANGUARD_GITLAB_TOKEN` (or `GITLAB_TOKEN`/`GL_TOKEN`). Without a token the provider falls back to local/report-only output. Requires a token with `api` scope (`CI_JOB_TOKEN` is not used). |
 | Impact persistence from `check` | Done | Persists impact records when schema changes/affected queries/changed SQL exist; changed-query mode `none` persists the no-op impact for traceability. |
 
 ### CLI, CI/CD, demo, docs
 
 | Feature | Status | Notes |
 |---|---|---|
-| CLI commands: `init`, `scan`, `analyze`, `benchmark`, `compare`, `gate`, `check`, `impact analyze/list/show/candidates/delete`, `verify`, `report`, `baseline list/save/show/delete/export/import`, `index recommend/test`, `workload profile/replay`, `code extract/map`, `doctor`, `serve`, `version` | Done | `--config` is a per-command option. |
-| Demo project (schema, regression + fix migrations, seed, queries, app, two configs, reports) | Done | Verified locally against PostgreSQL 16.11; includes Stage 2 scan/impact/verify/check walkthrough. |
-| Documentation set (`README.md`, `docs/*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `ROADMAP.md`) | Done | Updated for 0.2.0/Stage 2. |
-| Unit test suite | Done | 358 tests passing (unit, no database required) in the latest local run. |
-| Integration test suites (`tests/integration/test_postgres.py`, `tests/integration/test_stage2_postgres.py`) | Done | 13 passed + 1 skipped locally (HypoPG unavailable); full suite 371 passed, 1 skipped. |
+| CLI commands: `init`, `scan`, `analyze`, `benchmark`, `compare`, `gate`, `check`, `impact analyze/list/show/candidates/compose/delete`, `drift`, `verify`, `report`, `baseline list/save/show/delete/export/import`, `index recommend/test`, `workload profile/replay`, `code extract/map`, `doctor`, `serve`, `version` | Done | `--config` is a per-command option; `python -m planguard` is an equivalent entry point. |
+| Demo project (schema, regression + fix migrations, seed, queries, app, two configs, reports) | Done | Verified locally against PostgreSQL 16.11; includes Stage 2 scan/impact/verify/check walkthrough and Stage 3 compose/drift/composed-verify walkthrough in `docs/demo.md`. |
+| Documentation set (`README.md`, `docs/*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `ROADMAP.md`) | Done | Updated for 0.3.0/Stage 3 (drift, composition, locks/throughput, GitLab, ORM/C#, packaging/release). |
+| Packaging and release automation | Done (not yet run on GitHub/PyPI) | Dynamic version from `planguard.version` (`0.3.0`), PEP 639 license metadata, templates/LICENSE in the wheel, `python -m planguard`, `twine check`-clean sdist/wheel validated locally, clean-venv wheel+sdist install smoke tests pass; `.github/workflows/release.yml` implements tag/version assertion, build/content checks, clean-install matrix (Ubuntu/Windows/macOS × Python 3.10/3.13), PyPI trusted publishing and optional GitHub release. |
+| Unit test suite | Done | 497 tests passing (unit, no database required) in the latest local run. |
+| Integration test suites (`tests/integration/test_postgres.py`, `test_stage2_postgres.py`, `test_stage3_postgres.py`) | Done | Stage 3 suite: 4 passed against local PostgreSQL 16.11. Stage 1/2 integration suites pass with 1 environment-dependent skip (HypoPG unavailable). |
 
 ---
 
 ## 2. Deferred / not implemented
 
-These are intentional boundaries of the 0.2.0 scope, not hidden gaps. The
+These are intentional boundaries of the 0.3.0 scope, not hidden gaps. The
 architecture leaves room for each.
 
 | Area | Deferred item | Rationale / current state |
 |---|---|---|
 | Database adapters | MySQL and other engines | PostgreSQL-first; only `postgres` is registered. `PlanIR` is database-agnostic in concept, but node types and plan parsing are PostgreSQL-specific today. |
 | Metadata store | Shared/team PostgreSQL store, remote baseline server | SQLite only; team sharing is handled by baseline export/import files. |
-| Code attribution | Non-Python embedded SQL extraction (JS/TS, Go, Java, Ruby, …) | Python extractor only; framework detection covers more ecosystems, but SQL extraction/attribution of application code is Python. The mapper and fingerprint matching are language-agnostic. |
-| Code attribution | Full ORM query reconstruction (Django queryset → SQL, SQLAlchemy Core/ORM builders) | ORM builder calls are recorded as `orm_builder` markers without SQL text; they cannot be fingerprint-matched. |
-| Change impact | Live-database schema introspection / drift detection | The schema catalog is reconstructed from ordered migration SQL (base ref + working tree), not read from a live database; drift between migrations and a real database is not compared. |
-| Change impact | Dynamic/conditional migrations, procedural SQL, complex renames | Catalog parsing is pattern/statement based; unsupported statements fall back to raw changes and may not update table/column/index details. |
-| Verification | Multi-fix composition and applying fixes to migrations automatically | `verify` evaluates one candidate/fix SQL at a time; PlanGuard never edits migrations. |
-| Verification | Lock contention, throughput and production write-workload modelling | The optional concurrency probe measures query latency with fixed workers; write cost is a single optional `--write-sql` statement in a rolled-back transaction. |
-| CI providers | GitLab merge-request widget, Azure DevOps, Bitbucket, Jenkins providers | Provider interface exists; GitHub is the only publishing implementation. GitLab/other CI can run `check --no-publish` and use report artifacts. |
-| CI reporting | Hosted dashboard, PR inline annotations, trend history | Static reports + GitHub Check run/PR summary comment; no hosted service. |
+| Code attribution | Embedded SQL extraction for JS/TS, Go, Java, Ruby, … | 0.3.0 adds C#/EF Core and ORM reconstruction for common SQLAlchemy/Django/EF patterns; Python and C# are the extraction languages. The mapper and fingerprint matching are language-agnostic. |
+| Code attribution | Full ORM fidelity (all SQLAlchemy Core/ORM expressions, all Django lookups/relations/Q/annotations, arbitrary EF LINQ, raw SQL string templates) | Reconstruction is deliberately conservative: unsupported/ambiguous builder chains are refused (no SQL) or left as markers so fingerprints never match misleading SQL. |
+| Change impact | AST-based DDL modeling for expressions/partial indexes and complex renames | Catalog parsing and dynamic/conditional analysis are statement/heuristic based; unsupported procedural SQL is recorded as raw changes with guard annotations, not executed. |
+| Change impact | Automatic migration patch suggestions | PlanGuard generates candidate SQL but never edits or applies migrations. |
+| Verification | Applying fixes to migrations automatically | `verify` evaluates composed candidate SQL in isolation; PlanGuard never edits migrations. |
+| Verification | Production-like write-mix modelling, open-loop arrival rates, deadlock analysis | The concurrency probe records latency and throughput at fixed workers; a single optional `--write-sql` statement measures write cost in a rolled-back transaction. The lock probe tests DDL against a concurrent writer/reader with a bounded timeout. |
+| CI providers | Azure DevOps, Bitbucket, Jenkins providers | GitHub and GitLab publishing are implemented through the provider interface; others can run `check --no-publish` and use report artifacts. |
+| CI reporting | Hosted dashboard, PR inline annotations, trend history | Static reports + GitHub Check run/PR summary comment + GitLab commit status/MR note; no hosted service. |
 | Workload intelligence | Replaying parameterised (`$1`) statements by sampling bind values from `pg_stat_statements` | Filtered out of replay today; query text has placeholders anyway. |
 | Workload intelligence | Faithful write-workload replay | Every statement runs in a rolled-back transaction; DML is filtered/rolled back, so write amplification is not modelled. |
 | Index advisor | Partial indexes, expression indexes, covering `INCLUDE` columns, index-only-scan visibility, bloat/fillfactor, cost-model calibration | Heuristic candidates are composite/single B-tree and trigram GIN; HypoPG verifies read cost only when installed. |
@@ -207,7 +217,7 @@ architecture leaves room for each.
 | Regression analysis | Trend/history analysis across many runs, automatic `git bisect` over commits, commit-level bisecting | Single baseline-vs-current comparison per run; impact records retain history by content-addressed id. |
 | Reporting | Charts/time-series in HTML, hosted dashboard | Static self-contained HTML/Markdown/JSON; GitHub Check/comment in `check` mode. |
 | API | Authentication, TLS, write/mutation endpoints beyond impact analysis, pagination beyond `limit` | Local-only FastAPI app; binds `127.0.0.1` by default. |
-| Packaging | PyPI release, Docker image, standalone binaries | Install from source checkout or git URL (`pip install "planguard @ git+…"`). |
+| Packaging | First PyPI publish, signed wheels, Docker image, standalone binaries | Release workflow (`release.yml`, trusted publishing) and clean-install smoke matrix are implemented and locally validated but have not yet run from a `v*` tag. Install from source checkout or git URL until the first release is published. |
 | Baseline management | Garbage collection / retention policy | `baseline delete` by id or label only; impact delete removes its candidates/verifications. |
 | Notifications | Slack/webhook/email alerts | Out of scope for a local-first tool; use CI artifacts/summaries. |
 
@@ -237,121 +247,156 @@ Ordered roughly by impact on users and on the testing phase.
 5. **The demo and integration suites have been exercised on Windows with a
    local PostgreSQL 16.11 cluster only.** Linux CI behaviour (PostgreSQL 16
    service container, bash steps) is expected to work but unverified.
+   PostgreSQL 13–15 have also not been exercised locally.
 6. **Python versions 3.10–3.12 have not been executed locally** (local runs
-   used 3.13); the CI matrix covers them.
-7. **No non-GitHub CI provider has been exercised in a real pipeline.**
-   GitLab's example uses the local provider; there is no live GitLab runner
-   result recorded here.
+   used 3.13); the CI matrix and release workflow cover 3.10–3.13.
+7. **The GitLab provider has not run against a live GitLab instance.**
+   Context detection, commit-status/MR-note payloads, idempotent note updates,
+   failure handling and token redaction are covered by stubbed-transport unit
+   tests; a real project access token and merge-request pipeline are needed to
+   confirm end-to-end behaviour.
+8. **The release workflow has not executed on GitHub or against PyPI.** The
+   sdist/wheel build, `twine check`, wheel content/entry-point checks and
+   clean-venv install smoke tests were run locally; trusted publishing needs a
+   configured PyPI trusted publisher and a real `v*` tag (use TestPyPI first).
+9. **ORM/C# extraction is static and unit-tested only.** There are no
+   live-framework integration tests (SQLAlchemy/Django/EF Core runtime query
+   capture vs reconstructed SQL); reconstructed SQL is representative and
+   fingerprint matching depends on matching the benchmark SQL's shape.
 
 ### Safety and correctness caveats
 
-6. **Transaction rollback does not undo everything.** Benchmarks and
+10. **Transaction rollback does not undo everything.** Benchmarks and
    `EXPLAIN ANALYZE` run inside a transaction that is rolled back, which
    protects tables from DML. It does **not** roll back sequence increments
    (`nextval`), `pg_notify`, advisory locks, large objects written outside the
    snapshot, or functions with external side effects (e.g. `dblink`, `COPY TO
    PROGRAM`, extensions that write files). Only benchmark read-only queries or
    side-effect-free functions against isolated databases.
-7. **`isolation.mode: none` with `benchmarks.setup_target: true` mutates the
+11. **`isolation.mode: none` with `benchmarks.setup_target: true` mutates the
    target database** (migrations + seed). This is explicit opt-in and
    documented, but there is no confirmation prompt.
-8. **`index test` and `verify --allow-external` in `mode: none` create a real
+12. **`index test` and `verify --allow-external` in `mode: none` create a real
    index on the target database** and drop it afterwards. If the process is
    killed between creation and drop, the index can remain. Prefer
    `scratch`/`docker`.
-9. **`verify --allow-external` is intentionally narrow.** It refuses to touch a
+13. **`verify --allow-external` is intentionally narrow.** It refuses to touch a
    non-isolated target without `--allow-external`; with it, only reversible
    `CREATE INDEX`/`ANALYZE` statements are accepted, `CREATE INDEX ... IF NOT
    EXISTS` is refused when the index already exists (to avoid dropping a
    pre-existing index), migrations/seed are not run on the external target, and
    created indexes are dropped afterwards. Destructive fixes (drops/type
    changes) are never applied externally.
-10. **`--write-sql` is executed as raw SQL without `:name` placeholder
+14. **`--write-sql` is executed as raw SQL without `:name` placeholder
     translation** and is measured in a rolled-back transaction; the same
     non-transactional side-effect caveat as (6) applies. `verify` uses the same
     mechanism for write-cost measurement.
-11. **Scratch isolation requires `CREATEDB`** on the role connected to the
+15. **Scratch isolation requires `CREATEDB`** on the role connected to the
     maintenance database, and the maintenance database must be reachable on
     the same server. Managed PostgreSQL services that disallow `CREATE
     DATABASE` need `docker` or `none`.
-12. **`--no-isolation` does not imply read-only**: it skips migrations/seed
+16. **`--no-isolation` does not imply read-only**: it skips migrations/seed
     unless `setup_target: true`, but benchmarked SQL itself is still executed
     (and rolled back) against the target.
-13. **`verify` measures twice** (before and after the fix) in a freshly
-    prepared database, plus optional write/concurrency probes, so it is slower
-    than a single benchmark. Concurrency probes measure query latency at fixed
-    workers (no open-loop throughput model, lock-wait breakdown or deadlock
-    analysis).
+17. **`verify` measures twice** (before and after the fix) in a freshly
+    prepared database, plus optional write/concurrency probes and the lock
+    probe, so it is slower than a single benchmark. Concurrency probes measure
+    latency and throughput at fixed workers (no open-loop arrival model,
+    lock-wait breakdown or deadlock analysis).
+18. **Static lock/rewrite classification is heuristic and conservative**, not
+    a planner. It estimates PostgreSQL lock modes, blocking and table rewrites
+    from DDL statement patterns; the empirical isolated lock probe is the real
+    contention signal. The probe is best-effort, uses a bounded lock timeout,
+    runs only in isolated modes, and does not probe `ANALYZE` (`SHARE UPDATE
+    EXCLUSIVE`). It does not model lock queues, long transaction chains or
+    replica feedback.
+19. **Drift detection compares a modelled subset of the schema.** It covers
+    tables, columns, indexes, known constraint kinds and column type changes;
+    it ignores live named constraints of unmodelled kinds (PostgreSQL-generated
+    names would cause false positives). Live-only objects outside the selected
+    schemas, privileges, triggers, functions, views/matviews, inheritance,
+    partitioning details, collations and storage parameters are not compared.
+    The migration side is still reconstructed by statement parsing, so dynamic
+    migrations are annotated as conditional rather than expanded.
 
 ### Measurement quality
 
-14. **Sub-millisecond queries are noisy on laptops and shared CI runners.**
+20. **Sub-millisecond queries are noisy on laptops and shared CI runners.**
     The demo's healthy config gates on `critical` for that reason. Default
     thresholds (`latency_pct: 20`, `p_value: 0.05`, `min_effect: 0.3`,
     `min_iterations_for_stats: 5`) are reasonable starting points, not
     universal defaults; calibrate per workload.
-15. **Severity starts from the p95 latency delta** even when statistics are
+21. **Severity starts from the p95 latency delta** even when statistics are
     unavailable (fewer than `min_iterations_for_stats` samples); confidence is
     capped in that case, but the verdict still counts the finding.
-16. **Latency is measured client-side per statement** (`measure()` wall clock
+22. **Latency is measured client-side per statement** (`measure()` wall clock
     around execute + fetch); network latency to a remote database is included.
     `EXPLAIN ANALYZE` execution time is recorded separately.
-17. **Concurrency is fixed per run** (no open-loop arrival-rate model), and
+23. **Concurrency is fixed per run** (no open-loop arrival-rate model), and
     each worker opens its own connection without pooling.
-18. **Row counts and buffer figures come from a single `EXPLAIN ANALYZE`**
+24. **Row counts and buffer figures come from a single `EXPLAIN ANALYZE`**
     at the start of each query's measurement, not from every iteration.
-19. **`workload profile` requires `pg_stat_statements` to be installed and
+25. **`workload profile` requires `pg_stat_statements` to be installed and
     preloaded** (`shared_preload_libraries`); otherwise profiling fails with an
     adapter error. Replay of profiles works without it.
-20. **Workload replay drops parameterised statements, session control and
+26. **Workload replay drops parameterised statements, session control and
     DDL** and rolls back every statement, so its throughput is not a faithful
     production write load.
 
 ### Functional limitations
 
-21. **PlanIR vocabulary is PostgreSQL-shaped** (`Seq Scan`, `Bitmap Heap
+27. **PlanIR vocabulary is PostgreSQL-shaped** (`Seq Scan`, `Bitmap Heap
     Scan`, `Buffers`, …). A second adapter will need a normalisation mapping
     onto shared concepts, which may adjust diagnostics/plan-diff rules.
-22. **SQL anti-patterns and index heuristics are sqlglot-based** and cover
+28. **SQL anti-patterns and index heuristics are sqlglot-based** and cover
     common cases; unusual SQL (stored procedures, dynamic SQL, exotic casts,
     vendor extensions) may fall back to the regex normaliser or be skipped.
-23. **The schema catalog is reconstructed from migration SQL**, not
-    introspected from a live database. It understands the statement patterns
-    handled by `parse_schema_changes`; dynamic/conditional SQL, procedural
-    code, complex renames or migration-framework-generated SQL may be recorded
-    as raw changes with incomplete object details, and drift between migrations
-    and a live database is not detected.
-24. **Index coverage checks use column prefixes and method equality**;
+29. **The migration schema catalog is reconstructed from migration SQL** and
+    understands the statement patterns handled by `parse_schema_changes`.
+    Dynamic/conditional statements are guard-annotated (nearest `IF`/`ELSIF`/
+    `ELSE`/`WHEN`/`EXECUTE`), not expanded; complex renames or
+    migration-framework-generated SQL may be recorded as raw changes with
+    incomplete object details. `planguard drift` separately compares a live
+    PostgreSQL catalog (or isolated replay) with that catalog, limited to the
+    modelled objects listed in caveat 15.
+30. **Index coverage checks use column prefixes and method equality**;
     expression indexes, opclasses, collations, partial predicates and
     `INCLUDE` columns are not modelled, so a candidate may be recommended even
     when a suitable expression/partial index exists.
-25. **Storage estimates for index candidates are heuristics** unless live
+31. **Storage estimates for index candidates are heuristics** unless live
     relation stats are available; write overhead is qualitative without
     `--write-sql`. `verify` reports the same estimate/actual behaviour.
-26. **Baselines match by `query_id` first, then by SQL fingerprint.** A
+32. **Baselines match by `query_id` first, then by SQL fingerprint.** A
     renamed query still matches by fingerprint when the SQL is unchanged, but
     if both a renamed query and another query reuse the old id, the id match
     wins. Baselines are never garbage-collected automatically; use `baseline
     delete` or remove the metadata file to prune.
-27. **SQLite store is single-writer**; concurrent CI jobs sharing one metadata
+33. **SQLite store is single-writer**; concurrent CI jobs sharing one metadata
     file on a network share are not supported.
-28. **`planguard gate` always writes all three report formats** unless
+34. **`planguard gate` always writes all three report formats** unless
     disabled with `--no-html/--no-json/--no-markdown`; there is no per-format
     config switch. With multiple dataset sizes, only the worst pair determines
     the exit code, and files get `.ds<size>` suffixes.
-29. **Changed-query selection is file-based.** It selects queries when changed
-    files are migrations, configured SQL query files, or Python code attributed
-    to queries (or when changed SQL text matches a query). New queries in
-    non-Python languages are not extracted automatically, and if the base ref
-    is missing locally `check` falls back to benchmarking all queries and notes
-    why.
-30. **Discovery is static and advisory.** Framework detection uses manifests
-    and file layout; embedded SQL extraction is Python-only; no application
+35. **Changed-query selection is file-based.** It selects queries when changed
+    files are migrations, configured SQL query files, or Python/C# code
+    attributed to queries (or when changed SQL text matches a query). New
+    queries in other languages/frameworks are not extracted automatically, and
+    if the base ref is missing locally `check` falls back to benchmarking all
+    queries and notes why.
+36. **Discovery is static and advisory.** Framework detection uses manifests
+    and file layout; embedded SQL extraction is Python and C#; no application
     code is executed. `init` does not generate migrations or seed scripts.
-31. **The optional REST API has no authentication and limited pagination**
+37. **The optional REST API has no authentication and limited pagination**
     (`limit` only); it is intended for localhost use.
-32. **No PyPI release**: CI docs use git URLs / checkout installs.
-33. **Windows-specific:** Docker isolation invokes the `docker` CLI and was
+38. **First PyPI release is pending**: the release workflow and packaging are
+    implemented and build/install smoke-tested locally, but no tag has been
+    published; docs still show git/checkout installs as the fallback.
+39. **ORM and C# SQL reconstruction is heuristic and static.** Only common
+    SQLAlchemy/Django/EF Core builder patterns are translated; unsupported
+    chains are refused (no SQL) by design. Reconstructed SQL is representative
+    and may differ from the ORM's exact emitted SQL (aliasing, casts, default
+    column selection), so fingerprint matches are not guaranteed.
+40. **Windows-specific:** Docker isolation invokes the `docker` CLI and was
     not verified on Windows with a running daemon; scratch isolation was
     verified on Windows.
 
@@ -365,14 +410,18 @@ Ordered roughly by impact on users and on the testing phase.
 - `adapters/postgres/adapter.py` implements both the generic `DatabaseAdapter`
   and PostgreSQL-only methods; the base interface could be widened or split
   into capability protocols.
-- `impact/analyzer.py` and `impact/verify.py` are the largest Stage 2 modules;
-  verification currently runs inside the CLI/library process and would benefit
-  from a shared "prepared isolated database" lifecycle helper with the
-  orchestrator.
-- The schema catalog and discovery layers use statement/regex heuristics over
-  SQL and project files; deeper SQL AST-based DDL modeling is deferred.
-- `ci/` is provider-neutral, but only the GitHub provider is implemented and
-  its HTTP paths are covered by stubbed-transport unit tests, not a live run.
+- `impact/analyzer.py`, `impact/verify.py` and `cli/commands/impact.py` are the
+  largest impact modules; verification runs inside the CLI/library process and
+  would benefit from a shared "prepared isolated database" lifecycle helper with
+  the orchestrator.
+- The schema catalog, dynamic-SQL guard analysis, drift comparison, lock
+  classifier and discovery layers use statement/regex heuristics over SQL and
+  project files; deeper SQL AST-based DDL modeling is deferred.
+- `ci/` is provider-neutral with GitHub and GitLab providers, but both providers'
+  HTTP paths are covered only by stubbed-transport unit tests, not a live run.
+- `.github/workflows/release.yml` and the clean-install matrix are authored and
+  the equivalent build/install steps were run locally, but the workflow itself
+  has not executed on GitHub or published to PyPI.
 - `[tool.ruff]` and `[tool.mypy]` are configured but not enforced in CI;
   `pyflakes` is the enforced linter.
 - Demo reports in `demo/reports/` are generated artifacts and should be
@@ -403,9 +452,14 @@ phase.
 - [ ] Prepare a test repository + token with `checks: write` and
       `pull-requests: write` to exercise live GitHub Checks/PR comment
       publishing.
-- [ ] Prepare at least two sample projects (one raw SQL/Alembic-like, one
-      Django/ORM-style) to validate `scan`/`init` discovery and generated
-      configs.
+- [ ] Prepare at least three sample projects (one raw SQL/Alembic-like, one
+      Django/SQLAlchemy ORM-style, one C#/EF Core-style) to validate
+      `scan`/`init` discovery, generated configs and ORM/C# SQL extraction.
+- [ ] Prepare a GitLab test project with a masked project/group access token
+      (`api` scope) and merge-request pipeline to exercise commit status + MR
+      note publishing.
+- [ ] Configure a PyPI trusted publisher (use TestPyPI first) for the release
+      workflow's `pypi` environment and confirm the tag/version flow.
 
 ### B. Automated suites
 
@@ -417,7 +471,17 @@ phase.
       (HypoPG when not installed). This includes
       `tests/integration/test_stage2_postgres.py` (impact → candidate →
       verify, CLI `check` with a simulated regression migration, external
-      `--allow-external` safety).
+      `--allow-external` safety) and `tests/integration/test_stage3_postgres.py`
+      (introspection/drift/CLI exit codes, `--replay` not mutating the target,
+      lock probe contention/rollback, composed verification, concurrency
+      throughput).
+- [ ] Run `python -m build`, inspect `dist/` (`twine check`, templates,
+      entry point, `License-Expression`), and clean-venv install smoke tests of
+      both wheel and sdist (`planguard --version`, `python -m planguard
+      --version`, `--help`, basic commands) on each supported OS/Python.
+- [ ] Exercise `.github/workflows/release.yml` with a pre-release tag and
+      TestPyPI trusted publishing, then a real release tag; confirm the
+      install-test matrix passes on Ubuntu/Windows/macOS × Python 3.10/3.13.
 - [ ] Add/execute a live Docker isolation test for Stage 2 paths
       (`verify` and `check` with `isolation.mode: docker`), not only the
       scratch provider.
@@ -467,6 +531,19 @@ phase.
       `partially_resolved` for the demo), trade-offs and candidate status;
       `verify --file migrations/003_fix.sql` exits `10` with
       `partially_resolved` and resolves the `order_history` variants.
+- [ ] `planguard drift --config planguard-regression.yml --format json` against
+      a database at the healthy schema reports in sync (`0`) when migrations
+      match, reports drift (`10`) when the live schema differs (for example an
+      index dropped/added out of band), and `--no-fail` exits `0`.
+- [ ] `planguard drift --config planguard-regression.yml --replay --format json`
+      applies migrations in an isolated scratch database, reports the replayed
+      schema and does not change the target database.
+- [ ] `planguard impact compose <id-1> <id-2>` reports compatibility, redundant
+      members/interactions and combined SQL; an incompatible pair exits `10`.
+- [ ] `planguard verify --config planguard-regression.yml --candidate <restore-id> --candidate <create-id>`
+      verifies the composed fix, shows composition, lock risks/probe output and
+      throughput when `--concurrency` is used; `--no-lock-probe` disables the
+      probe; incompatible candidates exit `10` without touching the target.
 - [ ] `planguard check --config planguard-regression.yml --all-queries --no-publish --format json`
       exits `10`, writes reports, includes selection/impact/summary; on a
       clean checkout `check` selects `all`, on a dirty checkout with no
@@ -509,6 +586,15 @@ phase.
 - [ ] `impact analyze` with explicit `--changed-file` and no valid base
       ref/explicit migration does not fall back to the latest migration;
       `impact delete` removes candidates/verifications.
+- [ ] `drift` exit codes: `0` in sync / `--no-fail`, `10` drift, `2/3/4/7` for
+      config/connection/adapter/isolation; `--replay` in `mode: none` refuses
+      (requires scratch/docker) and never mutates the target; JSON/file output
+      masks DSN passwords.
+- [ ] `code extract --language csharp` reconstructs EF Core raw/interpolated SQL
+      and LINQ chains and refuses unsupported constructs; Python ORM
+      reconstruction refuses untranslatable SQLAlchemy/Django chains.
+- [ ] `python -m planguard --version` and `python -m planguard --help` match
+      the console script.
 
 ### E. CI/CD acceptance (on GitHub/GitLab or equivalent)
 
@@ -527,8 +613,14 @@ phase.
 - [ ] Verify the Check run and PR comment on a fork/read-only-token PR with
       `publish: false` / `--no-publish` do not fail the job.
 - [ ] Verify the GitLab CI example from `docs/ci-cd.md` (or adapt and note any
-      differences), including `check --no-publish` selecting changed queries
-      via `--base` and writing reports.
+      differences): with a masked project/group access token (`api` scope),
+      confirm the commit status appears and one idempotent MR note is created
+      then updated in place on later pushes; without a token, confirm local
+      mode (reports only, no API calls) still works and `--base` selects
+      changed queries.
+- [ ] Exercise `release.yml` transfer to TestPyPI/PyPI with a real tag; verify
+      the version/tag assertion, artifact checks, clean-install matrix, PyPI
+      publish and GitHub release job behave as documented.
 - [ ] Confirm no secrets/DSNs/tokens leak into logs, JSON summaries or reports.
 
 ### F. Safety and edge cases
@@ -549,6 +641,12 @@ phase.
       the index already exists, refuses destructive SQL, and drops indexes it
       created.
 - [ ] `verify --allow-external` does not apply migrations/seed to the target.
+- [ ] `drift --replay` never mutates the target (schema/data unchanged);
+      `drift` without `--replay` performs read-only catalog queries only.
+- [ ] The empirical lock probe runs only in isolated modes, leaves no created
+      index or row changes after rollback, and is skipped by `--no-lock-probe`.
+- [ ] Incompatible composed candidates are refused before any database is
+      touched.
 - [ ] `init --force` without `--database-url` ignores a stale `database.url`
       from the previous config; with `--database-url` it writes the new URL.
 
@@ -557,11 +655,12 @@ phase.
 - [ ] Re-read `README.md`, `docs/cli.md`, `docs/configuration.md`,
       `docs/ci-cd.md`, `docs/demo.md`, `docs/architecture.md`,
       `docs/development.md` against actual behaviour; fix any drift
-      (0.2.0/Stage 2 commands and config are documented).
+      (0.3.0/Stage 3 commands, config, CI providers and packaging are
+      documented).
 - [ ] Confirm `docs/project-status.md` reflects the final tested state and
       remaining limitations.
 - [ ] Update `CHANGELOG.md` with the tested release/commit.
-- [ ] Decide the version/status change (e.g. `0.2.0` → beta) and only then
+- [ ] Decide the version/status change (e.g. `0.3.0` → beta) and only then
       declare production readiness.
 
 ### H. Sign-off

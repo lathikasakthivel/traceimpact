@@ -233,8 +233,8 @@ planguard report --comparison latest --format markdown -o reports/latest.md
 ```
 
 The metadata store at `demo/.planguard/planguard.db` holds baselines, label
-bindings, runs, comparisons, reports and (for Stage 2 commands) impact records,
-fix candidates and verification results. Delete it (or the whole
+bindings, runs, comparisons, reports and (for impact/verification commands)
+impact records, fix candidates and verification results. Delete it (or the whole
 `demo/.planguard/` directory) to start over.
 
 ### 10. Discover the project
@@ -287,9 +287,13 @@ planguard verify --config planguard-regression.yml \
 `verify` prepares an isolated scratch database from the configured migrations
 and seed, measures the affected queries in the regressed state, applies the
 candidate fix there, measures again, compares both states against the stored
-`main` baseline and records the verdict plus write/storage/concurrency
-trade-offs. The candidate status in the store is updated
-(`verified_resolved`, `verified_partially_resolved`, …).
+`main` baseline and records the verdict plus write/storage/lock/throughput
+trade-offs: static DDL lock-mode/rewrite risks, an empirical isolated lock
+probe (disable with `--no-lock-probe`), and concurrency latency/throughput
+when `--concurrency` is used. The candidate status in the store is updated
+(`verified_resolved`, `verified_partially_resolved`, …). Passing
+`--candidate <id>` more than once composes the candidates and verifies the
+combined fix; `impact compose` previews the combined plan and compatibility.
 
 You can also verify a SQL file directly. The demo fix migration restores the
 composite index, drops the narrow one and adds the missing indexes:
@@ -327,7 +331,33 @@ check reports the regressions (`order_history`, `orders_by_status`,
 `customer_order_summary`, plus warnings/improvements for the others), writes
 HTML/JSON/Markdown reports, prints the Markdown summary and exits `10`. With a
 GitHub token and the `checks: write` / `pull-requests: write` permissions it
-also creates/updates a Check run and one idempotent PR comment.
+also creates/updates a Check run and one idempotent PR comment; on GitLab CI
+with `PLANGUARD_GITLAB_TOKEN` it posts a commit status and updates one MR note.
+
+### 14. Compose fixes and inspect schema drift
+
+```bash
+planguard impact candidates latest --json
+planguard impact compose <restore-index-id> <create-index-id>
+planguard verify --config planguard-regression.yml \
+  --candidate <restore-index-id> --candidate <create-index-id>
+planguard drift --config planguard-regression.yml --replay --no-fail \
+  --format json -o reports/drift.json
+```
+
+`impact compose` checks whether the candidate fixes can be applied together,
+flags redundant members/interactions and prints the combined SQL (incompatible
+compositions exit `10`). `verify` with repeated `--candidate` verifies that
+combined fix.
+
+`drift` compares the migration-defined schema with a live database. On the
+demo's healthy migrations against a database that has the healthy schema it
+reports in sync (`0`); after `002_regression.sql` has been applied the live
+schema differs from the migrations directory and it exits `10` unless
+`--no-fail` is passed. With `--replay`, migrations are applied to a throw-away
+scratch database and that schema is introspected instead of the target, so the
+target is never touched. `--schema` selects schemas; `--migration` selects
+explicit migration files.
 
 ---
 
@@ -354,9 +384,14 @@ also creates/updates a Check run and one idempotent PR comment.
   fix candidates are generated from the migration catalog and index advisor.
 - **Counterfactual verification:** `verify` measures before/after in isolation
   and reports whether the fix resolved or introduced regressions, plus
-  write/storage/concurrency trade-offs.
+  write/storage/lock/throughput trade-offs; multiple candidates can be composed
+  and verified together.
+- **Schema drift:** `drift` compares migrations with a live database (or an
+  isolated migration replay) and reports missing/extra objects and type
+  changes.
 - **PR check:** `check` selects affected queries, compares with the baseline
-  and produces a summary suitable for a GitHub Check run and PR comment.
+  and produces a summary suitable for a GitHub Check run/PR comment or a GitLab
+  commit status/MR note.
 - **CI contract:** the healthy gate exits `0`; the regression gate exits `10`.
 
 ---

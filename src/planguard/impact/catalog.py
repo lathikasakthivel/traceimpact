@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from planguard.impact.dynamic import analyze_dynamic_sql
 from planguard.sql.dependencies import SchemaChange, parse_schema_changes
 from planguard.sql.parser import split_sql_statements
 
@@ -28,6 +29,10 @@ class ParsedChange:
     change: SchemaChange
     file: str
     line: Optional[int] = None
+    dynamic: bool = False
+    conditional: Optional[str] = None
+    source_statement: str = ""
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -224,9 +229,91 @@ class SchemaCatalog:
 # ---------------------------------------------------------------------------
 
 
-def parse_migration_text(sql_text: str, file: str = "") -> list[ParsedChange]:
-    """Parse migration SQL into located schema changes, statement by statement."""
+def _change_signature(change: SchemaChange) -> tuple:
+    return (
+        change.operation,
+        (change.table or "").lower(),
+        (change.index or "").lower(),
+        tuple(sorted(c.lower() for c in change.columns)),
+        tuple(sorted(c.lower() for c in change.constraints)),
+    )
+
+
+def _statement_parse(
+    sql_text: str,
+    *,
+    file: str,
+    start_line: int,
+) -> list[ParsedChange]:
+    """Parse one top-level statement, including dynamic/conditional DDL."""
     parsed: list[ParsedChange] = []
+    seen: set[tuple] = set()
+    source_excerpt = " ".join(sql_text.split())[:500]
+    try:
+        static_changes = parse_schema_changes(sql_text)
+    except Exception:
+        static_changes = []
+    for change in static_changes:
+        signature = _change_signature(change)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        details = change.details or {}
+        conditional = "IF NOT EXISTS" if details.get("if_not_exists") else None
+        parsed.append(
+            ParsedChange(
+                change=change,
+                file=file,
+                line=start_line,
+                dynamic=False,
+                conditional=conditional,
+            )
+        )
+
+    extraction = analyze_dynamic_sql(sql_text)
+    for item in extraction.statements:
+        try:
+            inner_changes = parse_schema_changes(item.sql)
+        except Exception:
+            inner_changes = []
+        if not inner_changes:
+            # Some dynamic DDL (e.g. REINDEX/VACUUM) has no catalog effect;
+            # it is still surfaced through lock analysis.
+            continue
+        for change in inner_changes:
+            signature = _change_signature(change)
+            if signature in seen:
+                # Static and dynamic parsing recovered the same change; keep
+                # the static one but record that it was also found dynamically.
+                for existing in parsed:
+                    if _change_signature(existing.change) == signature:
+                        existing.notes.extend(extraction.notes)
+                        break
+                continue
+            seen.add(signature)
+            change.raw = item.sql.strip()
+            parsed.append(
+                ParsedChange(
+                    change=change,
+                    file=file,
+                    line=start_line + item.line_offset,
+                    dynamic=item.dynamic,
+                    conditional=item.conditional,
+                    source_statement=source_excerpt,
+                    notes=list(extraction.notes) + list(extraction.unresolved),
+                )
+            )
+    if not parsed and extraction.notes:
+        # Nothing parseable, but keep unresolved-dynamic information available
+        # via the catalog-level helper below.
+        pass
+    return parsed
+
+
+def parse_migration_text_with_notes(sql_text: str, file: str = "") -> tuple[list[ParsedChange], list[str]]:
+    """Parse migration SQL and return recovered changes plus analysis notes."""
+    parsed: list[ParsedChange] = []
+    notes: list[str] = []
     try:
         statements = split_sql_statements(sql_text)
     except Exception:
@@ -235,11 +322,25 @@ def parse_migration_text(sql_text: str, file: str = "") -> list[ParsedChange]:
         for statement in statements:
             if not statement.sql.strip():
                 continue
-            for change in parse_schema_changes(statement.sql):
-                parsed.append(ParsedChange(change=change, file=file, line=statement.start_line))
+            parsed.extend(
+                _statement_parse(statement.sql, file=file, start_line=statement.start_line)
+            )
+        extraction = analyze_dynamic_sql(sql_text)
+        notes.extend(extraction.notes)
+        for unresolved in extraction.unresolved:
+            notes.append(f"unresolved dynamic SQL: {unresolved}")
     else:
-        for change in parse_schema_changes(sql_text):
-            parsed.append(ParsedChange(change=change, file=file, line=None))
+        parsed.extend(_statement_parse(sql_text, file=file, start_line=1))
+        extraction = analyze_dynamic_sql(sql_text)
+        notes.extend(extraction.notes)
+        for unresolved in extraction.unresolved:
+            notes.append(f"unresolved dynamic SQL: {unresolved}")
+    return parsed, list(dict.fromkeys(notes))
+
+
+def parse_migration_text(sql_text: str, file: str = "") -> list[ParsedChange]:
+    """Parse migration SQL into located schema changes, statement by statement."""
+    parsed, _notes = parse_migration_text_with_notes(sql_text, file=file)
     return parsed
 
 
@@ -275,7 +376,7 @@ def migration_sources_from_paths(files: Iterable[Path], root: Optional[Path] = N
             relative = path.resolve().relative_to(root.resolve()).as_posix() if root else path.as_posix()
         except (ValueError, OSError):
             relative = path.as_posix()
-        sources.append((relative, text))
+        sources.append((relative, text.lstrip("\ufeff")))
     return sources
 
 
@@ -395,5 +496,6 @@ __all__ = [
     "diff_catalogs",
     "migration_sources_from_paths",
     "parse_migration_text",
+    "parse_migration_text_with_notes",
     "schema_version",
 ]

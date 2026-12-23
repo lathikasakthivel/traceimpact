@@ -17,7 +17,7 @@ from planguard.errors import IsolationError
 from planguard.impact import verify as verify_module
 from planguard.impact.verify import _external_allowed, _resolve_baseline, verify_fix
 from planguard.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
-from planguard.models.impact import FixCandidate, ImpactRecord, VerificationResult
+from planguard.models.impact import FixCandidate, ImpactRecord, LockProbeResult, VerificationResult
 from planguard.models.query import Query
 from planguard.sql.parser import fingerprint_sql
 from planguard.storage.ids import baseline_from_metrics
@@ -40,7 +40,14 @@ def _latencies(value: float) -> list[float]:
     return [value, value + 0.01, value - 0.01, value + 0.02, value - 0.02, value, value + 0.005, value - 0.005]
 
 
-def _metrics(query: Query, params, latencies: list[float], reads: int, concurrency: int = 1) -> QueryMetrics:
+def _metrics(
+    query: Query,
+    params,
+    latencies: list[float],
+    reads: int,
+    concurrency: int = 1,
+    throughput_qps: float | None = None,
+) -> QueryMetrics:
     return QueryMetrics(
         query_id=query.id,
         query_fingerprint=query.fingerprint,
@@ -54,6 +61,7 @@ def _metrics(query: Query, params, latencies: list[float], reads: int, concurren
         execution_time_ms=latencies[0],
         iterations=len(latencies),
         concurrency=concurrency,
+        throughput_qps=throughput_qps,
     )
 
 
@@ -657,3 +665,357 @@ def test_cli_verify_exit_codes_and_json_output(tmp_path, monkeypatch):
         cli, ["verify", "--config", str(config_path), "--sql", "ANALYZE orders", "--no-save"]
     )
     assert inconclusive.exit_code == 0, inconclusive.output
+
+
+# ---------------------------------------------------------------------------
+# Stage 3: multi-fix composition, lock probe and throughput
+# ---------------------------------------------------------------------------
+
+
+def _seed_composed_impact(store: SQLiteStore, *, conflicting: bool = False) -> None:
+    second_sql = (
+        "CREATE UNIQUE INDEX idx_orders_status_created_at ON orders (status, created_at);"
+        if conflicting
+        else "ANALYZE orders;"
+    )
+    store.save_impact(
+        ImpactRecord(
+            id="impact-compose",
+            project="verify-test",
+            affected_queries=[{"query_id": "q1", "priority": "critical"}],
+            fix_candidates=[
+                FixCandidate(
+                    id="c1",
+                    kind="restore_index",
+                    title="Restore composite index",
+                    sql=FIX_INDEX,
+                    target_queries=["q1"],
+                ),
+                FixCandidate(
+                    id="c2",
+                    kind="create_index" if conflicting else "analyze",
+                    title="Conflicting index" if conflicting else "Refresh statistics",
+                    sql=second_sql,
+                    target_queries=["q2"],
+                ),
+            ],
+        )
+    )
+
+
+def test_verify_composes_candidates_and_updates_all_statuses(tmp_path, monkeypatch):
+    behaviors = {
+        "q1": {"baseline": (_latencies(1.0), 10), "before": (_latencies(8.0), 400), "after": (_latencies(1.0), 10)},
+        "q2": {"baseline": (_latencies(1.0), 10), "before": (_latencies(1.0), 10), "after": (_latencies(1.0), 10)},
+    }
+    config, queries, store, state = _setup(tmp_path, monkeypatch, behaviors)
+    try:
+        _seed_composed_impact(store)
+        result = verify_fix(
+            config,
+            queries,
+            fix_candidate_ids=["c1", "c2"],
+            impact_id="impact-compose",
+            store=store,
+        )
+        expected_sql = FIX_INDEX + "\nANALYZE orders;"
+        assert result.fix_candidate_id is None
+        assert result.fix_candidate_ids == ["c1", "c2"]
+        assert result.impact_id == "impact-compose"
+        assert result.composition is not None
+        assert result.composition.compatible is True
+        assert [m.candidate_id for m in result.composition.members] == ["c1", "c2"]
+        assert result.composition.combined_sql == expected_sql + "\n"
+        assert result.composition.target_queries == ["q1", "q2"]
+        assert result.fix_sql == expected_sql
+        assert result.fix_title == "Composed fix (2 candidate(s))"
+        assert state.execute_script_calls == [expected_sql]
+        # Target queries are the union of both candidates' targets.
+        assert [q.query_id for q in result.queries] == ["q1", "q2"]
+        assert result.verdict == "resolved"
+        assert result.resolved is True
+        assert result.metadata["counts"]["resolved"] == 1
+        assert "resolved 1 regression" in result.summary
+
+        # Persisted verification updates every composed candidate.
+        stored = store.get_verification(result.id)
+        assert stored is not None
+        assert stored.composition is not None
+        assert stored.fix_candidate_ids == ["c1", "c2"]
+        for cid in ("c1", "c2"):
+            candidate = store.get_fix_candidate(cid)
+            assert candidate.status == "verified_resolved"
+            assert candidate.verification_id == result.id
+        reloaded = store.get_impact("impact-compose")
+        assert {c.id: c.status for c in reloaded.fix_candidates} == {
+            "c1": "verified_resolved",
+            "c2": "verified_resolved",
+        }
+    finally:
+        store.close()
+
+
+def test_verify_refuses_incompatible_composition_and_missing_member(tmp_path, monkeypatch):
+    behaviors = {
+        "q1": {"baseline": (_latencies(1.0), 10), "before": (_latencies(8.0), 400), "after": (_latencies(1.0), 10)},
+        "q2": {"baseline": (_latencies(1.0), 10), "before": (_latencies(1.0), 10), "after": (_latencies(1.0), 10)},
+    }
+    config, queries, store, state = _setup(tmp_path, monkeypatch, behaviors)
+    try:
+        _seed_composed_impact(store, conflicting=True)
+        from planguard.errors import BenchmarkError
+
+        with pytest.raises(BenchmarkError, match="cannot be composed"):
+            verify_fix(
+                config,
+                queries,
+                fix_candidate_ids=["c1", "c2"],
+                store=store,
+                persist=False,
+            )
+        assert state.execute_script_calls == []
+
+        with pytest.raises(BenchmarkError, match="Fix candidate 'missing' not found"):
+            verify_fix(
+                config,
+                queries,
+                fix_candidate_ids=["c1", "missing"],
+                store=store,
+                persist=False,
+            )
+        assert state.execute_script_calls == []
+    finally:
+        store.close()
+
+
+def test_verify_lock_probe_disabled_skips_probing(tmp_path, monkeypatch):
+    behaviors = {
+        "q1": {"baseline": (_latencies(1.0), 10), "before": (_latencies(8.0), 400), "after": (_latencies(1.0), 10)},
+        "q2": {"baseline": (_latencies(1.0), 10), "before": (_latencies(1.0), 10), "after": (_latencies(1.0), 10)},
+    }
+    config, queries, store, _ = _setup(tmp_path, monkeypatch, behaviors)
+    calls = []
+
+    def fake_probe(adapter, risks):
+        calls.append(risks)
+        raise AssertionError("lock probe must not run when disabled")
+
+    monkeypatch.setattr(verify_module, "probe_ddl_lock_contention", fake_probe)
+    try:
+        result = verify_fix(
+            config,
+            queries,
+            fix_sql=FIX_INDEX,
+            target_query_ids=["q1"],
+            lock_probe=False,
+            store=store,
+            persist=False,
+        )
+        assert calls == []
+        assert result.verdict == "resolved"
+        assert result.lock_probe.measured is False
+        assert result.lock_probe.notes == []
+        assert result.lock_risks and result.lock_risks[0].operation == "create_index"
+        assert not any("Lock probe" in item for item in result.tradeoffs)
+        assert not any("DDL lock contention probe" in item for item in result.tradeoffs)
+    finally:
+        store.close()
+
+
+def test_verify_external_target_skips_lock_probe(tmp_path, monkeypatch):
+    behaviors = {
+        "q1": {"baseline": (_latencies(1.0), 10), "before": (_latencies(8.0), 400), "after": (_latencies(1.0), 10)},
+        "q2": {"baseline": (_latencies(1.0), 10), "before": (_latencies(1.0), 10), "after": (_latencies(1.0), 10)},
+    }
+    config, queries, store, _ = _setup(tmp_path, monkeypatch, behaviors, mode="none")
+    calls = []
+    monkeypatch.setattr(
+        verify_module,
+        "probe_ddl_lock_contention",
+        lambda adapter, risks: calls.append(risks) or LockProbeResult(measured=True),
+    )
+    try:
+        result = verify_fix(
+            config,
+            queries,
+            fix_sql=FIX_INDEX,
+            target_query_ids=["q1"],
+            allow_external=True,
+            store=store,
+            persist=False,
+        )
+        assert calls == []
+        assert result.isolated is False
+        assert result.lock_probe.measured is False
+        assert any("DDL lock contention probe was skipped on the external target." in item for item in result.tradeoffs)
+    finally:
+        store.close()
+
+
+def test_verify_measured_lock_probe_and_rendering(tmp_path, monkeypatch):
+    behaviors = {
+        "q1": {"baseline": (_latencies(1.0), 10), "before": (_latencies(8.0), 400), "after": (_latencies(1.0), 10)},
+        "q2": {"baseline": (_latencies(1.0), 10), "before": (_latencies(1.0), 10), "after": (_latencies(1.0), 10)},
+    }
+    config, queries, store, state = _setup(tmp_path, monkeypatch, behaviors)
+    seen = []
+
+    def fake_probe(adapter, risks):
+        seen.append((adapter, risks))
+        return LockProbeResult(
+            measured=True,
+            contended=["CREATE INDEX idx_orders_status_created_at waited on a concurrent writer."],
+            not_contended=["ANALYZE orders did not wait."],
+            notes=["Probe held a ROW EXCLUSIVE lock for 200 ms."],
+        )
+
+    monkeypatch.setattr(verify_module, "probe_ddl_lock_contention", fake_probe)
+    try:
+        result = verify_fix(
+            config,
+            queries,
+            fix_sql=FIX_INDEX + "\nANALYZE orders;",
+            target_query_ids=["q1"],
+            store=store,
+            persist=False,
+        )
+        assert result.verdict == "resolved"
+        assert len(seen) == 1
+        adapter, risks = seen[0]
+        assert adapter.state is state
+        assert {risk.operation for risk in risks} == {"create_index", "analyze"}
+        assert result.lock_probe.measured is True
+        assert result.lock_probe.contended == [
+            "CREATE INDEX idx_orders_status_created_at waited on a concurrent writer."
+        ]
+        assert result.lock_probe.not_contended == ["ANALYZE orders did not wait."]
+        assert any(
+            "Lock probe: CREATE INDEX idx_orders_status_created_at waited on a concurrent writer."
+            in item
+            for item in result.tradeoffs
+        )
+        assert "Probe held a ROW EXCLUSIVE lock for 200 ms." in result.tradeoffs
+        # High-risk DDL statements also surface as trade-offs.
+        assert any("Lock risk (high) for create_index on 'orders': SHARE blocks writes." in item for item in result.tradeoffs)
+
+        # Rendering includes lock risks, probe observations and trade-offs.
+        import io
+
+        from rich.console import Console
+
+        from planguard.cli.commands import verify as verify_cli
+
+        buffer = io.StringIO()
+        monkeypatch.setattr(
+            verify_cli,
+            "console",
+            Console(file=buffer, width=220, force_terminal=False, color_system=None, legacy_windows=False),
+        )
+        verify_cli.render_verification(result)
+        rendered = buffer.getvalue()
+        assert "DDL lock / rewrite risk" in rendered
+        assert "create_index" in rendered
+        assert "SHARE" in rendered
+        assert "DDL lock probe" in rendered
+        assert "contended: CREATE INDEX idx_orders_status_created_at waited on a concurrent writer." in rendered
+        assert "not contended: ANALYZE orders did not wait." in rendered
+        assert "Probe held a ROW EXCLUSIVE lock for 200 ms." in rendered
+        assert "Trade-offs" in rendered
+    finally:
+        store.close()
+
+
+def test_verify_lock_probe_failure_is_reported_without_failing_verification(tmp_path, monkeypatch):
+    behaviors = {
+        "q1": {"baseline": (_latencies(1.0), 10), "before": (_latencies(8.0), 400), "after": (_latencies(1.0), 10)},
+        "q2": {"baseline": (_latencies(1.0), 10), "before": (_latencies(1.0), 10), "after": (_latencies(1.0), 10)},
+    }
+    config, queries, store, _ = _setup(tmp_path, monkeypatch, behaviors)
+
+    def failing_probe(adapter, risks):
+        raise RuntimeError("probe exploded")
+
+    monkeypatch.setattr(verify_module, "probe_ddl_lock_contention", failing_probe)
+    try:
+        result = verify_fix(
+            config,
+            queries,
+            fix_sql=FIX_INDEX,
+            target_query_ids=["q1"],
+            store=store,
+            persist=False,
+        )
+        assert result.verdict == "resolved"
+        assert result.lock_probe.measured is False
+        assert result.lock_probe.notes == ["DDL lock probe failed: probe exploded"]
+        assert any("DDL lock probe failed: probe exploded" in item for item in result.tradeoffs)
+    finally:
+        store.close()
+
+
+def test_verify_concurrency_throughput_regression_and_recovery(tmp_path, monkeypatch):
+    behaviors = {
+        "q1": {
+            "baseline": (_latencies(1.0), 10),
+            "before": (_latencies(8.0), 400),
+            "after": (_latencies(1.0), 10),
+            "before_qps": 200.0,
+            "after_qps": 100.0,
+        },
+        "q2": {"baseline": (_latencies(1.0), 10), "before": (_latencies(1.0), 10), "after": (_latencies(1.0), 10)},
+    }
+    config, queries, store, state = _setup(tmp_path, monkeypatch, behaviors)
+
+    def fake_benchmark(adapter, query, params=None, *, options=None, adapter_factory=None):
+        behavior = state.behaviors[query.id]
+        phase = "after" if adapter.state.applied else "before"
+        concurrency = getattr(options, "concurrency", 1)
+        latencies, reads = behavior[phase]
+        qps = behavior.get(f"{phase}_qps") if concurrency > 1 else None
+        return _metrics(query, params, latencies, reads, concurrency=concurrency, throughput_qps=qps)
+
+    monkeypatch.setattr(verify_module, "benchmark_query", fake_benchmark)
+    try:
+        regressed = verify_fix(
+            config,
+            queries,
+            fix_sql=FIX_INDEX,
+            target_query_ids=["q1"],
+            concurrency=2,
+            store=store,
+            persist=False,
+        )
+        assert regressed.verdict == "resolved"
+        conc = regressed.concurrency_cost
+        assert conc.measured is True
+        assert conc.concurrency == 2
+        assert conc.before_throughput_qps == 200.0
+        assert conc.after_throughput_qps == 100.0
+        assert conc.throughput_change_pct == -50.0
+        assert conc.throughput_regressed is True
+        assert any(
+            "throughput changed from 200.00 qps to 100.00 qps (-50.0%)" in note for note in conc.notes
+        )
+        assert any("Throughput regressed by more than 20% under concurrency." in note for note in conc.notes)
+        assert any("throughput changed from 200.00 qps to 100.00 qps (-50.0%)" in item for item in regressed.tradeoffs)
+
+        # Improving throughput under concurrency is not flagged as a regression.
+        state.behaviors["q1"]["after_qps"] = 300.0
+        state.applied = False
+        improved = verify_fix(
+            config,
+            queries,
+            fix_sql=FIX_INDEX,
+            target_query_ids=["q1"],
+            concurrency=2,
+            store=store,
+            persist=False,
+        )
+        conc2 = improved.concurrency_cost
+        assert conc2.before_throughput_qps == 200.0
+        assert conc2.after_throughput_qps == 300.0
+        assert conc2.throughput_change_pct == 50.0
+        assert conc2.throughput_regressed is False
+        assert not any("Throughput regressed" in note for note in conc2.notes)
+    finally:
+        store.close()

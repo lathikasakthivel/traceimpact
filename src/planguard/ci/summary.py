@@ -233,7 +233,9 @@ def build_pr_summary(
     meta: list[str] = []
     if context is not None:
         if context.pr_number:
-            meta.append(f"PR #{context.pr_number}")
+            meta.append(
+                f"MR !{context.pr_number}" if context.provider == "gitlab" else f"PR #{context.pr_number}"
+            )
         if context.base_ref:
             meta.append(f"base `{context.base_ref}`")
         if context.head_sha:

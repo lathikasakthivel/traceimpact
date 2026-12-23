@@ -76,9 +76,11 @@ def client(project):
 
 
 def test_health(client):
+    from planguard.version import __version__
+
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "project": "api-test", "version": "0.2.0"}
+    assert response.json() == {"status": "ok", "project": "api-test", "version": __version__}
 
 
 def test_list_and_get_baseline(client, project):

@@ -107,8 +107,8 @@ def test_extracts_all_supported_patterns():
     assert via_query.orm == "sqlalchemy"
     assert via_query.model == "Order"
     assert via_query.table == "orders"
-    assert via_query.sql is None
-    assert via_query.fingerprint is None
+    assert via_query.sql == 'SELECT * FROM orders WHERE "id" = 1'
+    assert via_query.fingerprint == fingerprint_sql('SELECT * FROM orders WHERE "id" = 1')
 
     # Prose that merely starts with a SQL verb is not extracted.
     assert "not_sql" not in by_function

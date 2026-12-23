@@ -215,32 +215,32 @@ def _constraint_label(constraint: exp.Expression) -> Optional[str]:
             return _normalize_ident(name)
         inner = constraint.expressions[0] if constraint.expressions else None
         return _constraint_kind(inner) if inner is not None else "constraint"
+    if isinstance(constraint, exp.ColumnConstraint):
+        # sqlglot wraps inline column constraints (``NOT NULL``, ``PRIMARY
+        # KEY``) in ColumnConstraint(kind=...); unwrap before classifying.
+        inner = constraint.args.get("kind") or constraint.this
+        return _constraint_kind(inner) if isinstance(inner, exp.Expression) else None
     return _constraint_kind(constraint)
 
 
-def _constraint_kind(expr: exp.Expression) -> Optional[str]:
-    if isinstance(expr, exp.PrimaryKey):
+def _constraint_kind(expr: Optional[exp.Expression]) -> Optional[str]:
+    if expr is None:
+        return None
+    if isinstance(expr, (exp.PrimaryKey, exp.PrimaryKeyColumnConstraint)):
         return "primary_key"
     if isinstance(expr, exp.UniqueColumnConstraint):
         return "unique"
-    if isinstance(expr, exp.ForeignKey):
+    if isinstance(expr, (exp.ForeignKey, exp.Reference)):
         return "foreign_key"
-    if isinstance(expr, exp.Reference):
-        return "foreign_key"
-    if isinstance(expr, exp.CheckColumnConstraint):
+    if isinstance(expr, (exp.CheckColumnConstraint, getattr(exp, "Check", exp.CheckColumnConstraint))):
         return "check"
-    if isinstance(expr, exp.PrimaryKeyColumnConstraint):
-        return "primary_key"
     if isinstance(expr, exp.NotNullColumnConstraint):
         return "not_null"
-    name = type(expr).__name__
-    if name.endswith("ColumnConstraint"):
-        name = name[: -len("ColumnConstraint")]
-    elif name.endswith("Constraint"):
-        name = name[: -len("Constraint")]
-    import re as _re
-
-    return _re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower() or None
+    if type(expr).__name__ == "ExcludeColumnConstraint":
+        return "exclusion"
+    # DEFAULT / GENERATED / COLLATE and similar inline clauses are not
+    # structural constraints we compare across catalogs.
+    return None
 
 
 def parse_schema_changes(sql_text: str, dialect: str = DEFAULT_DIALECT) -> list[SchemaChange]:
