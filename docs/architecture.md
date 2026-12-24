@@ -50,7 +50,7 @@ src/planguard/
 ├── config.py                 # pydantic settings, env expansion, dotenv, default template
 ├── errors.py                 # domain error hierarchy with stable exit codes
 ├── git_utils.py              # git metadata, refs, file-at-ref and diff helpers
-├── discovery.py              # read-only project/DB discovery and config generation
+├── discovery.py              # read-only project/DB discovery, URL validation, connection hints, config generation
 ├── version.py                # single source of the package version (dynamic in pyproject)
 ├── __main__.py               # `python -m planguard` entry point
 ├── models/                   # pydantic data models shared across layers
@@ -84,6 +84,7 @@ src/planguard/
 │   ├── regression.py         # scoring, classification, run comparison
 │   └── index_advisor.py      # index recommendations, redundancy, HypoPG verification
 ├── benchmark/
+│   ├── profiles.py           # named sampling profiles + warm/cold cache policy
 │   ├── executor.py           # warmup/iterations/concurrency, plan capture
 │   ├── orchestrator.py       # query expansion, isolation + migrations + seed + run
 │   ├── isolation.py          # scratch / docker / none providers
@@ -101,6 +102,7 @@ src/planguard/
 │   └── mapper.py             # qid / fingerprint mapping, diff parsing, change attribution
 ├── impact/
 │   ├── catalog.py            # versioned schema catalog from ordered migrations + diffs
+│   │                         #   (advanced DDL, normalization, identifier rewrites, notes)
 │   ├── dynamic.py            # dynamic/conditional procedural SQL guard analysis
 │   ├── drift.py              # live/replayed introspection vs migration catalog drift
 │   ├── analyzer.py           # migration planning, query attribution, risk/priority, impact records
@@ -764,6 +766,86 @@ The API has no authentication and binds to `127.0.0.1:8765` by default.
 class-level `exit_code`. The CLI group catches domain errors, prints
 `Error: …` / `Hint: …`, and exits with the code. `RegressionDetected` carries
 the failing findings and uses exit code `10`.
+
+## Stage 4 additions (0.4.0)
+
+### Benchmark reproducibility (`benchmark/profiles.py`)
+
+- Three named profiles bundle sampling policy: `quick` (5 iterations / 1
+  warm-up), `standard` (20 / 3) and `thorough` (50 / 10). Precedence is
+  explicit CLI flags > profile > config iteration/warm-up values; `standard`
+  preserves custom configured iterations/warm-up unless a non-standard profile
+  is explicitly selected.
+- `benchmarks.cache_mode` (`warm` default, `cold`) is recorded on every run.
+  `cold` issues `DISCARD ALL` before a query's warm-up to reset session state
+  and cached plans. It is **session-cold only**; PostgreSQL shared buffers and
+  the OS page cache are not flushed.
+- Each run stores environment metadata under `run.metadata["environment"]`
+  (PlanGuard/Python/PostgreSQL versions, platform, profile/cache policy,
+  sample counts, concurrency, dataset size, key server settings where
+  available).
+- `analysis/statistics.py` and `analysis/regression.py` add coefficient of
+  variation/noise detection, bootstrap confidence intervals for median change,
+  sample-sufficiency handling and inconclusive/low-confidence outcomes.
+  Findings keep statistical evidence (p-value, effect size, CI) separate from
+  severity, and expose plan/index-structure changes separately from timing
+  changes. Comparisons validate environment comparability and annotate
+  mismatched environments rather than silently comparing them.
+
+### PostgreSQL schema modeling and dependencies
+
+- `sql/dependencies.py` and `impact/catalog.py` extend the migration catalog
+  for complex `CREATE/ALTER TABLE`, generated columns, composite/partial/
+  expression/covering indexes, foreign-key actions, check/unique/exclusion
+  constraints, partitioned tables and partition bounds, views/materialized
+  views, sequences and dependencies. Column/table renames rewrite index
+  predicates/expressions/includes, constraint details and generated-column
+  expressions (string literals excluded) so renames do not produce false
+  drift.
+- Unsupported/dynamic/conditional procedural SQL is recorded as notes and
+  guard annotations on the catalog/changes; it is never executed or silently
+  expanded. `SchemaCatalog.notes` is surfaced in impact and drift reports.
+- Dependency extraction separates confirmed `columns` from
+  `inferred_columns` (unqualified columns in multi-table queries) and records
+  `parse_status`/notes; inferred columns are excluded from confirmed columns.
+- `impact/drift.py` normalizes predicates, expressions and partition bounds
+  before comparing a migration catalog with live PostgreSQL introspection (or
+  an isolated `--replay`), and ignores unmodelled named live constraints.
+
+### ORM support and validation
+
+- The conservative extractor in `code_attribution/extractor.py` reconstructs
+  representative SQL for common SQLAlchemy `select()`/`query()`, Django
+  QuerySet and EF Core LINQ patterns, and refuses untranslatable constructs
+  (subqueries/CTEs, relationship joins, `Q` objects, annotations, relation
+  traversal, opaque predicates, unsupported functions and dynamic
+  pagination). Source/function/query attribution and qid/fingerprint mapping
+  are preserved.
+- Supported/refused patterns, runtime-compile validation evidence (SQLAlchemy
+  2.0.38, optional Django 6.0.11, EF Core 10 probe) and limitations are
+  documented in [orm-support.md](orm-support.md). This is not full framework
+  support.
+
+### Onboarding and diagnostics (`discovery.py`, `cli/commands/core.py`)
+
+- `validate_database_url()` normalizes `postgres://` and
+  `postgresql+driver://` spellings to `postgresql://`, supports Unix-socket
+  host query parameters, and rejects non-PostgreSQL, empty, hostless,
+  databaseless or malformed-port URLs with `ConfigurationError` (exit `2`).
+  Passwords are masked in errors.
+- `connection_failure_hint()` maps common PostgreSQL failures (auth, refused,
+  timeout, missing database/role, DNS, SSL, `too many clients`) to actionable
+  guidance; it is used by connection paths and `doctor`.
+- `planguard doctor` reports platform, config, benchmark policy, URL source
+  and connectivity, extensions, Docker, git, store, query files, migrations and
+  seed scripts, with platform-aware (PowerShell vs POSIX) next steps.
+
+### Architecture decisions
+
+Decisions that bound these layers are recorded in
+[docs/adr/](adr/README.md): local-first/SQLite/isolation, external-target
+safety, conservative ORM extraction, reproducible benchmarks and schema
+modeling uncertainty.
 
 ## Extension points
 

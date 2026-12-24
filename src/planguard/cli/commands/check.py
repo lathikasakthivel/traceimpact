@@ -94,6 +94,8 @@ def _persist_impact(store, impact: Optional[ImpactRecord], *, persist_empty: boo
 @click.option("--iterations", type=int, default=None)
 @click.option("--warmup", type=int, default=None)
 @click.option("--concurrency", type=int, default=None)
+@click.option("--profile", type=click.Choice(["quick", "standard", "thorough"]), default=None, help="Benchmark sampling profile.")
+@click.option("--cache-mode", type=click.Choice(["warm", "cold"]), default=None, help="Cache policy recorded for the run.")
 @click.option("--dataset-sizes", multiple=True, type=int)
 @click.option("--no-isolation", is_flag=True)
 @click.option("--report-dir", default=None, help="Directory for HTML/JSON/Markdown reports (default: project root).")
@@ -115,6 +117,8 @@ def check_cmd(
     iterations,
     warmup,
     concurrency,
+    profile,
+    cache_mode,
     dataset_sizes,
     no_isolation,
     report_dir,
@@ -204,7 +208,12 @@ def check_cmd(
                     "planguard benchmark --label main",
                 )
             options = make_executor_options(
-                config, iterations=iterations, warmup=warmup, concurrency=concurrency
+                config,
+                iterations=iterations,
+                warmup=warmup,
+                concurrency=concurrency,
+                profile=profile,
+                cache_mode=cache_mode,
             )
             runs = run_benchmark(
                 config,

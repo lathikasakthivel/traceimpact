@@ -1,0 +1,53 @@
+name: Feature request
+description: Suggest a workflow, rule, adapter, format or contributor improvement.
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        PlanGuard is local-first and PostgreSQL-first by design. Proposals that
+        add a hosted dependency need a strong justification; optional and
+        local-first extensions are preferred.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What workflow or gap are you trying to address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behaviour you want, including CLI/config examples if relevant.
+    validations:
+      required: true
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Likely layer
+      description: See docs/architecture.md for module boundaries.
+      options:
+        - Adapter / plan parser
+        - SQL parsing and schema modeling
+        - Analysis / diagnostics / scoring
+        - Benchmarking / isolation
+        - Code attribution / ORM extraction
+        - Impact / drift / verification
+        - CI provider / reporting
+        - Onboarding / discovery / CLI
+        - Documentation / contributor experience
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints
+      options:
+        - label: This proposal can work without mandatory telemetry, cloud or hosted accounts.
+          required: true

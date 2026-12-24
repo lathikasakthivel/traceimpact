@@ -108,7 +108,7 @@ Inspect the project (same discovery as `scan`) and generate a tailored
 | Option | Description |
 |---|---|
 | `--dir DIRECTORY` | Project directory (default `.`). |
-| `--database-url TEXT` | Write this URL into `planguard.yml` (otherwise a discovered candidate or placeholder is used). |
+| `--database-url TEXT` | Write this URL into `planguard.yml` (otherwise a discovered candidate or placeholder is used). Must be a PostgreSQL URL (`postgres://` and `postgresql+driver://` spellings are normalized); invalid/non-PostgreSQL URLs exit `2` without writing the config and credentials are masked. |
 | `--force` | Overwrite an existing `planguard.yml`. Without `--database-url`, a stale URL from the old config is not carried over. |
 | `--example / --no-example` | Create `queries/example.sql` when no queries are discovered (default: yes). |
 | `--extract-queries / --no-extract-queries` | Export SQL found in application code when no query files exist (default: yes). |
@@ -120,7 +120,9 @@ planguard init --dir ./service --check-db --no-example
 ```
 
 The generated config contains commented defaults for every section; see
-[configuration.md](configuration.md).
+[configuration.md](configuration.md). After writing it, `init` prints
+platform-aware next steps (PowerShell on Windows, POSIX exports on Linux/macOS)
+covering `doctor`, `benchmark --label main` and `check --baseline main`.
 
 ---
 
@@ -171,6 +173,8 @@ replaced).
 | `--label TEXT` | Save resulting baselines under this label. |
 | `--iterations INTEGER` | Measured iterations per query. |
 | `--warmup INTEGER` | Warmup iterations per query. |
+| `--profile [quick\|standard\|thorough]` | Named sampling profile (5/1, 20/3, 50/10). CLI flags override profile values. |
+| `--cache-mode [warm\|cold]` | Session cache policy recorded on the run (`cold` = `DISCARD ALL` before warm-up; does not flush shared/OS buffers). |
 | `--concurrency INTEGER` | Concurrent benchmark workers. |
 | `--dataset-sizes INTEGER` | Dataset sizes to benchmark (repeatable). |
 | `--no-isolation` | Benchmark the target database directly. |
@@ -202,6 +206,7 @@ baselines. Saves the run and comparison in the metadata store.
 | `--run TEXT` | Compare a stored run instead of benchmarking now. |
 | `--queries PATH` | Query files/dirs/globs (repeatable). |
 | `--iterations` / `--warmup` / `--concurrency` | Benchmark overrides. |
+| `--profile [quick\|standard\|thorough]` / `--cache-mode [warm\|cold]` | Sampling profile and cache policy overrides (see `benchmark`). |
 | `--dataset-sizes INTEGER` | Dataset sizes (repeatable). |
 | `--no-isolation` | Benchmark the target database directly. |
 | `--fail-on [none\|warning\|critical]` | Exit `10` when regressions exceed this level (default `none`). |
@@ -239,6 +244,7 @@ code `10` when regressions exceed the configured policy.
 | `--fail-on [none\|warning\|critical]` | Failure policy. Default: `ci.fail_on`, then `thresholds.gate_fail_on`. |
 | `--queries PATH` | Query files/dirs/globs (repeatable). |
 | `--iterations` / `--warmup` / `--concurrency` | Benchmark overrides. |
+| `--profile [quick\|standard\|thorough]` / `--cache-mode [warm\|cold]` | Sampling profile and cache policy overrides (see `benchmark`). |
 | `--dataset-sizes INTEGER` | Dataset sizes (repeatable). |
 | `--no-isolation` | Benchmark the target database directly. |
 | `--report-dir TEXT` | Directory for HTML/JSON/Markdown reports (default: project root). |
@@ -306,6 +312,7 @@ checkout), selection falls back to `all` and notes it; fetch the base branch
 | `--all-queries` | Benchmark all configured queries instead of changed-query selection. |
 | `--no-impact` | Skip schema/code impact analysis (implies benchmarking all queries). |
 | `--iterations` / `--warmup` / `--concurrency` | Benchmark overrides. |
+| `--profile [quick\|standard\|thorough]` / `--cache-mode [warm\|cold]` | Sampling profile and cache policy overrides (see `benchmark`). |
 | `--dataset-sizes INTEGER` | Dataset sizes (repeatable). |
 | `--no-isolation` | Benchmark the target database directly. |
 | `--report-dir TEXT` | Directory for HTML/JSON/Markdown reports (default: project root). |
@@ -822,9 +829,13 @@ planguard code map --json
 ## `planguard doctor`
 
 Check configuration, database connectivity, extensions (`pg_stat_statements`,
-HypoPG), Docker, git repository metadata and the metadata store. Optional
-checks report `FAIL`/`WARN` without failing the command; configuration or
-connectivity problems are reported clearly.
+HypoPG), Docker, git repository metadata and the metadata store. The table
+also reports platform/Python version, active benchmark policy
+(`profile`/`cache_mode`/iterations/warm-up/concurrency/isolation), database URL
+source and connection result (with failure hints for common PostgreSQL errors),
+query files, migrations, seed script and local-first status. Optional checks
+report `FAIL`/`WARN` without failing the command; invalid URL syntax is
+reported with actionable guidance and masked credentials.
 
 | Option | Description |
 |---|---|

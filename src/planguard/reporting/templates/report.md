@@ -17,6 +17,20 @@
 Baseline: `{{ report.comparison.baseline_label or "latest" }}`
 
 {{ report.comparison.summary }}
+{% if report.comparison.environment_comparable == false %}
+
+**Environment differs from baseline** - timing may not be directly comparable:
+{% for d in report.comparison.environment_differences %}
+- {{ d }}
+{% endfor %}
+{% endif %}
+{% if report.comparison.notes %}
+
+**Comparison notes**
+{% for n in report.comparison.notes %}
+- {{ n }}
+{% endfor %}
+{% endif %}
 
 | Query | Class | Severity | p95 before | p95 after | Δ latency | Buffers before | Buffers after | Score | Confidence |
 |---|---|---|---:|---:|---:|---:|---:|---:|---|

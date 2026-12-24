@@ -285,6 +285,52 @@ def bootstrap_ci(
     return (lower, upper)
 
 
+def coefficient_of_variation_pct(values: Sequence[float]) -> float:
+    """Coefficient of variation (stdev / mean * 100), 0 when mean is zero."""
+    if len(values) < 2:
+        return 0.0
+    m = mean(values)
+    if m == 0:
+        return 0.0
+    return stdev(values) / abs(m) * 100.0
+
+
+def bootstrap_change_ci(
+    before: Sequence[float],
+    after: Sequence[float],
+    *,
+    statistic: Callable[[Sequence[float]], float] = median,
+    n_resamples: int = 500,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> tuple[float, float]:
+    """Percentile bootstrap CI for the percentage change (after vs before).
+
+    Resamples both groups independently and computes
+    ``pct_change(statistic(before), statistic(after))``. Non-finite estimates
+    (for example a zero baseline statistic) are skipped; when no finite
+    resample exists, ``(0.0, 0.0)`` is returned.
+    """
+    if not before or not after:
+        return (0.0, 0.0)
+    rng = random.Random(seed)
+    n_before, n_after = len(before), len(after)
+    estimates: list[float] = []
+    for _ in range(max(1, n_resamples)):
+        sample_before = [before[rng.randrange(n_before)] for _ in range(n_before)]
+        sample_after = [after[rng.randrange(n_after)] for _ in range(n_after)]
+        before_stat = statistic(sample_before)
+        after_stat = statistic(sample_after)
+        change = pct_change(before_stat, after_stat)
+        if math.isfinite(change):
+            estimates.append(change)
+    if not estimates:
+        return (0.0, 0.0)
+    lower = percentile(estimates, 100.0 * alpha / 2.0)
+    upper = percentile(estimates, 100.0 * (1.0 - alpha / 2.0))
+    return (lower, upper)
+
+
 def pct_change(before: float, after: float) -> float:
     """Percentage change from ``before`` to ``after`` (0 if before is zero)."""
     if before == 0:

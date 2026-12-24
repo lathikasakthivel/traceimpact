@@ -22,11 +22,12 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from planguard.code_attribution.extractor import extract_queries_from_tree
 from planguard.code_attribution.mapper import tag_sql
 from planguard.config import load_dotenv, parse_dotenv_text
+from planguard.errors import ConfigurationError
 from planguard.models.query import ExtractedQuery
 from planguard.sql.dependencies import parse_schema_changes
 from planguard.sql.parser import extract_parameter_names, fingerprint_sql
@@ -462,6 +463,71 @@ def _find_seed(root: Path) -> tuple[Optional[Path], Optional[Path]]:
     return script, sql
 
 
+def validate_database_url(value: str, *, source: str = "Database URL") -> str:
+    """Validate and normalize a user-supplied PostgreSQL URL with helpful errors.
+
+    Passwords are never echoed back in error messages. SQLAlchemy-style
+    ``postgresql+psycopg://`` and short ``postgres://`` spellings are accepted
+    and normalized to ``postgresql://``.
+    """
+    raw_text = str(value or "").strip()
+    if not raw_text:
+        raise ConfigurationError(
+            f"{source} is empty.",
+            hint="Use postgresql://user:password@host:5432/database (or omit it and set PLANGUARD_DATABASE_URL).",
+        )
+    raw = _normalize_sqlalchemy_url(raw_text)
+    if not (raw.lower().startswith("postgresql://") or raw.lower().startswith("postgres://")):
+        raise ConfigurationError(
+            f"{source} must be a PostgreSQL URL, got: {mask_dsn(raw_text) or raw_text[:60]}",
+            hint="PlanGuard supports PostgreSQL only. Use postgresql://user:password@host:5432/database.",
+        )
+    try:
+        parsed = urlsplit(raw)
+        _ = parsed.port  # validates the port number
+    except ValueError as exc:
+        raise ConfigurationError(
+            f"{source} has an invalid port or host: {mask_dsn(raw)}",
+            hint="Use postgresql://user:password@host:5432/database with a numeric port between 1 and 65535.",
+        ) from exc
+    if parsed.hostname is None and "host=" not in parsed.query:
+        raise ConfigurationError(
+            f"{source} is missing a host: {mask_dsn(raw)}",
+            hint="Use postgresql://user:password@localhost:5432/database (or add ?host=/var/run/postgresql for a Unix socket).",
+        )
+    database = parsed.path.lstrip("/")
+    if not database:
+        raise ConfigurationError(
+            f"{source} is missing a database name: {mask_dsn(raw)}",
+            hint="Add the database name, for example postgresql://user:password@localhost:5432/myapp.",
+        )
+    return raw
+
+
+def connection_failure_hint(message: str) -> str:
+    """Turn common PostgreSQL connection errors into actionable next steps."""
+    text = (message or "").lower()
+    if "password authentication failed" in text or "authentication failed" in text:
+        return "Check the username/password (or ~/.pgpass / PGPASSWORD) and that the role can connect to this database."
+    if "no password supplied" in text:
+        return "The server requires a password. Add one to the URL or use ~/.pgpass / PGPASSWORD; avoid committing secrets to planguard.yml."
+    if "connection refused" in text or "could not connect" in text or "server closed the connection" in text:
+        return "Is PostgreSQL running and listening on that host/port? For local servers try localhost:5432 or the port shown in postgresql.conf."
+    if "timeout" in text or "timed out" in text:
+        return "The host did not respond in time. Check the hostname/firewall, VPN, and database.connect_timeout in planguard.yml."
+    if "does not exist" in text and "database" in text:
+        return "The database name was not found. Create it or point database.url / --db at an existing database."
+    if "does not exist" in text and "role" in text:
+        return "The PostgreSQL role was not found. Check the username in the connection URL."
+    if "name or service not known" in text or "getaddrinfo" in text or "could not translate host" in text:
+        return "The host name could not be resolved. Check the host in database.url / --db and your DNS/connection string."
+    if "ssl" in text:
+        return "TLS negotiation failed. Check sslmode in the URL (for local development try ?sslmode=disable if the server has no TLS)."
+    if "too many connections" in text or "too many clients" in text:
+        return "The server has reached max_connections. Close other clients or raise max_connections."
+    return "Run 'planguard doctor --db <url>' after fixing the URL, and verify the server is reachable."
+
+
 def _usable_postgres_url(value: Optional[str]) -> bool:
     if not value:
         return False
@@ -841,6 +907,8 @@ def generate_config_yaml(
         "  path: .planguard/planguard.db",
         "",
         "benchmarks:",
+        "  profile: standard  # quick | standard | thorough",
+        "  cache_mode: warm   # warm | cold (session reset only)",
         "  iterations: 20",
         "  warmup: 3",
         "  concurrency: 1",

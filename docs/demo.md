@@ -1,5 +1,11 @@
 # Demo: e-commerce regression walkthrough
 
+> **Stage 4 demo:** a second, larger deterministic e-commerce workload with
+> raw SQL and SQLAlchemy ORM queries, advanced migration/history modeling,
+> schema drift, composition and verification lives in
+> [`demo/ecommerce/`](../demo/ecommerce/README.md). The guide below covers the
+> original Stage 2/3 demo in `demo/`.
+
 The `demo/` directory contains a small e-commerce schema, a deterministic seed
 generator, a repository layer (`app.py`) and two PlanGuard configurations:
 

@@ -4,6 +4,84 @@ All notable changes to PlanGuard are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-23
+
+Stage 4: realistic ORM validation and conservative extraction, advanced
+PostgreSQL schema/dependency modeling with explicit uncertainty, reproducible
+benchmarks with profiles and environment metadata, onboarding/diagnostics,
+a deterministic e-commerce demo, contributor experience (ADRs, templates,
+roadmap) and an evidence-based competitive analysis. Final end-to-end
+acceptance testing and production-readiness sign-off remain pending.
+
+### Added
+
+- **ORM validation and extraction:** SQLAlchemy/Django/EF Core fixture suites
+  under `tests/fixtures/orm/` and `docs/orm-support.md`. The conservative
+  extractor reconstructs representative SQL for common SQLAlchemy
+  `select()`/`query()` patterns (boolean expressions, `in_`, `select_from`,
+  aggregate wrappers, joins, grouping/having, ordering, pagination), Django
+  lookups/projections/slicing and EF Core raw/interpolated/LINQ patterns, and
+  refuses untranslatable constructs instead of guessing. Runtime compile
+  comparisons validated SQLAlchemy 2.0.38 and optional Django 6.0.11 locally;
+  an EF Core 10.0.8 runtime probe was observed manually.
+- **Advanced PostgreSQL schema modeling:** catalog/parser/introspection now
+  model complex `CREATE/ALTER TABLE`, composite/partial/expression/covering
+  indexes, FK actions/constraints, generated columns, partitioned tables,
+  views/materialized views, sequences and dependencies. Renames rewrite
+  predicates/expressions/includes/constraints/generated expressions without
+  touching string literals. `SchemaCatalog.notes` surfaces unsupported/dynamic
+  procedural SQL and conditional guards; dependency extraction separates
+  confirmed `columns` from `inferred_columns` with parse status; drift
+  normalizes predicates/expressions/partition bounds and reports notes.
+  Realistic history fixtures live under `tests/fixtures/migrations/history/`.
+- **Reproducible benchmarks:** named profiles (`quick` 5/1, `standard` 20/3,
+  `thorough` 50/10) with CLI > profile > config precedence; `benchmarks.profile`
+  and `benchmarks.cache_mode` (`warm` default, `cold` via `DISCARD ALL`,
+  session-cold only) accepted by benchmark/analyze/compare/gate/check;
+  environment metadata stored in `run.metadata["environment"]`; CV/noise
+  detection, sample-sufficiency/inconclusive reporting, bootstrap confidence
+  intervals, environment comparability checks and plan-vs-timing signal
+  separation in regression findings.
+- **Onboarding and diagnostics:** `validate_database_url()` accepts/normalizes
+  PostgreSQL URL spellings (including driver suffixes and Unix-socket host
+  query) and rejects invalid/non-PostgreSQL URLs with exit `2` and masked
+  credentials; `connection_failure_hint()` maps common PostgreSQL errors to
+  guidance; `init` prints platform-aware (PowerShell/POSIX) next steps;
+  `doctor` reports platform, config, benchmark policy, URL source/connectivity,
+  extensions, Docker, git, store, query files, migrations and seed assets;
+  `scan --db` validates the override.
+- **E-commerce demo:** `demo/ecommerce/` with six related tables, FKs/checks,
+  base/regression/fix migrations, deterministic `seed.py`, `queries.sql`
+  (7 queries / 12 measured variants), `models.py` and `repository.py` (raw SQL
+  + SQLAlchemy ORM, parameter sweeps, inefficient patterns, deliberate N+1
+  example), healthy/regression configs, optional `setup_demo_db.py` and a
+  runbook. Static consistency tests in `tests/unit/test_demo_ecommerce.py`.
+- **Contributor experience:** `CODE_OF_CONDUCT.md`, issue and pull-request
+  templates, `docs/adr/` architecture decision records, contributor roadmap
+  and good-first-issues in `CONTRIBUTING.md`, updated architecture/development
+  docs, and `docs/research/stage-4-competitive-analysis.md`.
+- **Tests:** unit tests for schema modeling, reproducibility, ORM validation,
+  onboarding and demo assets; `tests/integration/test_stage4_postgres.py`
+  covering advanced schema introspection/drift and benchmark environment/cache
+  metadata locally.
+
+### Changed
+
+- Version metadata to `0.4.0`.
+- `planguard doctor` and `planguard init` produce richer, platform-aware
+  diagnostics; invalid PostgreSQL URLs fail fast with exit code `2`.
+- Benchmark runs record profile/cache/environment metadata; comparisons flag
+  incompatible environments and report uncertainty explicitly.
+- Schema drift/impact reports surface catalog uncertainty notes and inferred
+  columns without counting them as confirmed columns.
+
+### Deferred / unverified
+
+- Docker isolation, HypoPG paths, live GitHub/GitLab publishing, GitHub-hosted
+  CI workflows, PyPI trusted publishing, non-Windows/non-Python-3.13 runs,
+  PostgreSQL 13–15 and automatic N+1 quantification were not validated in this
+  environment and remain in the deferred acceptance checklist.
+
 ## [0.3.0] - 2026-12-23
 
 Stage 3: live schema introspection and drift detection, dynamic/conditional

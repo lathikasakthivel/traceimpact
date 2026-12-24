@@ -10,7 +10,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from planguard.cli.helpers import console, print_json
-from planguard.discovery import discover_project, mask_dsn, write_discovered_queries
+from planguard.discovery import discover_project, mask_dsn, validate_database_url, write_discovered_queries
 
 
 def render_discovery(result, *, written: Optional[Path] = None) -> None:
@@ -109,6 +109,8 @@ def scan_cmd(directory, as_json, write_queries_path, check_db, database_url) -> 
 
     Read-only: does not execute application code and does not modify any database.
     """
+    if database_url:
+        database_url = validate_database_url(database_url, source="--db")
     result = discover_project(directory, check_db=check_db, database_url=database_url)
     written: Optional[Path] = None
     if write_queries_path:

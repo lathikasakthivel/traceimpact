@@ -75,6 +75,8 @@ metadata:
   path: .planguard/planguard.db
 
 benchmarks:
+  profile: standard                  # quick (5/1) | standard (20/3) | thorough (50/10)
+  cache_mode: warm                   # warm | cold (session DISCARD ALL, not OS/shared-buffer flush)
   iterations: 20                     # measured executions per query/parameter set
   warmup: 3                          # unmeasured warmup executions
   concurrency: 1                     # worker threads (each uses its own connection)
@@ -160,6 +162,8 @@ catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
 
 ### `benchmarks`
 
+- `profile` / `cache_mode` define the reproducible sampling policy used by
+  `benchmark`, `analyze`, `compare`, `gate` and `check` (see the notes below).
 - `queries` is a list of files, directories or glob patterns; each `.sql` file
   is split into statements and parsed for directives (see below). Passing
   `--queries` on the command line overrides this list.
@@ -180,6 +184,24 @@ catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
   size the isolated database is reset (`DROP SCHEMA public CASCADE; CREATE
   SCHEMA public;`), migrations are re-applied and the seed runs with that size.
   Report file names get a `.ds<N>` suffix.
+- `profile` selects a named sampling policy: `quick` (5 iterations, 1 warm-up),
+  `standard` (20/3) or `thorough` (50/10). Precedence is explicit CLI flags
+  (e.g. `--iterations`, `--warmup`, `--profile`, `--cache-mode`) > a selected
+  non-standard profile > configured `iterations`/`warmup`. `standard` preserves
+  custom configured iteration/warm-up values unless passed explicitly on the
+  CLI. `profile` and `cache_mode` are validated; `doctor` shows the active
+  policy.
+- `cache_mode` is recorded on every run: `warm` (default) keeps the connection
+  session and PostgreSQL shared buffers warm between samples; `cold` issues
+  `DISCARD ALL` before each query's warm-up to reset session state and cached
+  plans. **`cold` is session-cold only** — it does not flush PostgreSQL shared
+  buffers or the OS page cache, and is not equivalent to a database restart.
+- Every run stores environment metadata (PlanGuard/Python/PostgreSQL versions,
+  platform, profile, cache mode, iterations, warm-up, concurrency, dataset
+  size, key server settings where available) in
+  `run.metadata["environment"]`. Comparisons use this to flag environments
+  that are not directly comparable (for example different PostgreSQL versions,
+  CPU/memory class or platform).
 - `parameter_sweep: false` measures only the first parameter combination of
   each query (useful for quick local loops).
 - `setup_target` is the explicit opt-in for mutating a **non-isolated**
@@ -204,6 +226,13 @@ catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
 | `sort_spill_blocks` | `1` | Temp read/written block threshold for `sort_spills_to_disk`. |
 | `gate_fail_on` | `warning` | Gate failure policy when neither `--fail-on` nor `ci.fail_on` is set. |
 | `min_iterations_for_stats` | `5` | Minimum samples per side before Welch/Mann-Whitney/Cohen's d run. Below it, confidence is capped and the score alone decides severity. |
+
+Benchmark findings also carry uncertainty metadata: coefficient of variation
+(high variability/noise), bootstrap confidence interval for median change,
+sample-sufficiency/inconclusive flags and a plan-vs-timing signal breakdown.
+High variability or insufficient samples produce explicit uncertainty rather
+than certain regression claims. Comparisons of runs captured in different
+environments are annotated with comparability mismatches.
 
 ### `regression`
 

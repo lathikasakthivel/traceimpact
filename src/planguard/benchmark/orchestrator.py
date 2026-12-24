@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import platform
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -63,6 +65,64 @@ def _metrics_for_entry(
     return metrics
 
 
+def collect_environment_metadata(
+    adapter: DatabaseAdapter,
+    config: Config,
+    options: ExecutorOptions,
+    *,
+    dataset_size: Optional[int] = None,
+) -> dict[str, Any]:
+    """Capture environment metadata used to judge benchmark comparability.
+
+    Everything is best-effort: failures are recorded rather than raised, so
+    non-PostgreSQL/experimental adapters still work.
+    """
+    env: dict[str, Any] = {
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "platform": {
+            "system": platform.system(),
+            "release": platform.release(),
+            "machine": platform.machine(),
+        },
+        "python_version": sys.version.split()[0],
+        "adapter": getattr(adapter, "name", "unknown"),
+        "dialect": getattr(adapter, "dialect", "unknown"),
+        "profile": options.profile,
+        "cache_mode": options.cache_mode,
+        "iterations": options.iterations,
+        "warmup": options.warmup,
+        "concurrency": options.concurrency,
+        "dataset_size": dataset_size,
+        "project": config.project,
+    }
+    try:
+        env["server_version"] = str(adapter.server_version())
+    except Exception as exc:
+        env["server_version_error"] = str(exc)
+    try:
+        rows = adapter.execute(
+            "SELECT current_database(), current_setting('server_version'), "
+            "current_setting('shared_buffers'), current_setting('work_mem'), "
+            "current_setting('effective_cache_size'), current_setting('random_page_cost'), "
+            "current_setting('max_connections'), current_setting('jit')"
+        )
+        if rows:
+            row = rows[0]
+            env["database"] = row[0]
+            env["postgres_version"] = str(row[1])
+            env["settings"] = {
+                "shared_buffers": str(row[2]),
+                "work_mem": str(row[3]),
+                "effective_cache_size": str(row[4]),
+                "random_page_cost": str(row[5]),
+                "max_connections": str(row[6]),
+                "jit": str(row[7]),
+            }
+    except Exception as exc:
+        env["settings_error"] = str(exc)
+    return env
+
+
 def collect_database_context(adapter: DatabaseAdapter) -> dict[str, Any]:
     """Collect relation statistics and existing indexes for diagnostics/index advice."""
     context: dict[str, Any] = {"relation_stats": {}, "existing_indexes": []}
@@ -105,6 +165,8 @@ def run_benchmark_on_adapter(
         warmup=config.benchmarks.warmup,
         concurrency=config.benchmarks.concurrency,
         timeout_ms=config.benchmarks.timeout_ms,
+        profile=config.benchmarks.profile,
+        cache_mode=config.benchmarks.cache_mode,
     )
     git = collect_git_info(config.project_root)
     started = time.perf_counter()
@@ -142,6 +204,18 @@ def run_benchmark_on_adapter(
     duration_ms = (time.perf_counter() - started) * 1000.0
     run_metadata: dict[str, Any] = dict(metadata or {})
     run_metadata["database_context"] = context
+    run_metadata["environment"] = collect_environment_metadata(
+        adapter, config, opts, dataset_size=dataset_size
+    )
+    run_metadata["benchmark_policy"] = {
+        "profile": opts.profile,
+        "cache_mode": opts.cache_mode,
+        "iterations": opts.iterations,
+        "warmup": opts.warmup,
+        "concurrency": opts.concurrency,
+        "trim_outliers": bool(opts.trim_outliers),
+        "parameter_sweep": bool(config.benchmarks.parameter_sweep),
+    }
     run = BenchmarkRun(
         id=uuid.uuid4().hex[:12],
         created_at=datetime.now(timezone.utc),
@@ -236,6 +310,8 @@ def run_benchmark(
                     warmup=config.benchmarks.warmup,
                     concurrency=config.benchmarks.concurrency,
                     timeout_ms=config.benchmarks.timeout_ms,
+                    profile=config.benchmarks.profile,
+                    cache_mode=config.benchmarks.cache_mode,
                 )
                 factory = (lambda d=dsn: make_adapter(d)) if opts.concurrency > 1 else None
                 run = run_benchmark_on_adapter(

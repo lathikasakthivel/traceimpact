@@ -74,6 +74,11 @@ them even in a full run.
 | `test_gitlab_ci.py` | GitLab context detection, commit status/MR note publishing (stubbed transport), provider resolution. |
 | `test_cli_stage3.py` | `version`/help surface, `python -m planguard`, `drift`, `impact compose` and composed `verify` CLI flows. |
 | `test_orm_extraction.py` | SQLAlchemy/Django/EF Core SQL reconstruction, C# extraction and conservative refusals. |
+| `test_orm_validation.py` | Static fixture vs. runtime-compiled SQL comparisons (SQLAlchemy real; Django optional via `PYTHONPATH`; EF Core probe documented in `docs/orm-support.md`). |
+| `test_schema_modeling.py` | Advanced PostgreSQL DDL catalog modeling, normalization, identifier rewrite, constraints/indexes/views/partitions, migrations history fixtures. |
+| `test_reproducibility.py` | Benchmark profiles/cache policy, environment metadata/comparability, noise/sample sufficiency, CI/uncertainty and plan-vs-timing regression separation. |
+| `test_onboarding.py` | PostgreSQL URL validation/redaction, connection failure hints, platform-aware `init` next steps, wide `doctor` diagnostics. |
+| `test_demo_ecommerce.py` | Static consistency checks for the `demo/ecommerce` configs, migrations, seed/queries, raw+ORM extraction and 7/7 code mapping. |
 | `test_api.py` | FastAPI endpoints via `TestClient` (skipped if `fastapi` is not installed). |
 
 Plan fixtures in `tests/fixtures/plan_*.json` are real PostgreSQL `EXPLAIN
@@ -155,8 +160,28 @@ PostgreSQL:
   probe evidence, measures concurrency=2 throughput, and leaves the base target
   untouched.
 
+`tests/integration/test_stage4_postgres.py` covers Stage 4 against live
+PostgreSQL:
+
+- advanced PostgreSQL schema objects from `tests/fixtures/migrations/history`
+  are applied in an isolated database, introspected and compared with the
+  modelled catalog (zero drift on the base/regression revisions);
+- benchmark environment metadata and warm vs. cold session cache-mode
+  comparability are exercised in scratch isolation.
+
 Tests that need optional extensions skip cleanly (`hypopg`), and the whole
 module skips when the maintenance database is unreachable.
+
+Runtime probes for Stage 4 ORM validation (not required dependencies):
+
+- SQLAlchemy runtime comparison runs as part of `test_orm_validation.py` when
+  SQLAlchemy is installed.
+- Django comparison is optional: install Django into a scratch target outside
+  the repository and prepend it to `PYTHONPATH`; tests skip when Django is
+  absent.
+- EF Core runtime `ToQueryString()` evidence was captured with a temporary
+  .NET probe (EF Core 10.0.8 + Npgsql 10.0.2); commands and observed output are
+  recorded in [orm-support.md](orm-support.md).
 
 ## Linting and static checks
 
@@ -198,22 +223,52 @@ this environment; validate it with a real tag before announcing a release.
 ├── pyproject.toml
 ├── LICENSE                         # MIT
 ├── README.md
-├── CHANGELOG.md / CONTRIBUTING.md / ROADMAP.md
-├── .github/workflows/
-│   ├── ci.yml                      # unit matrix, integration, demo end-to-end
-│   └── planguard-gate.yml          # reusable check/gate workflow (workflow_call)
+├── CHANGELOG.md / CONTRIBUTING.md / CODE_OF_CONDUCT.md / ROADMAP.md
+├── .github/
+│   ├── ISSUE_TEMPLATE/             # bug report, feature request, config
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── workflows/
+│       ├── ci.yml                  # unit matrix, integration, demo end-to-end
+│       ├── planguard-gate.yml      # reusable check/gate workflow (workflow_call)
+│       └── release.yml             # tag/version check, build, PyPI trusted publishing
 ├── docs/                           # user and contributor documentation
-├── demo/                           # e-commerce demo project (schema, seed, queries, app, configs)
+│   ├── adr/                        # architecture decision records
+│   └── research/                   # stage assessments and competitive analysis
+├── demo/                           # Stage 2/3 demo project
+│   └── ecommerce/                  # Stage 4 deterministic e-commerce demo app (schema, seed, raw+ORM, configs, runbook)
 ├── src/planguard/                  # package source (see docs/architecture.md)
 └── tests/
     ├── conftest.py
-    ├── fixtures/                   # EXPLAIN JSON fixtures
+    ├── fixtures/                   # EXPLAIN JSON, ORM, migration-history fixtures
     ├── unit/                       # fast, database-free tests
     └── integration/
         ├── test_postgres.py        # adapter, isolation, benchmark, gate, index, CLI
         ├── test_stage2_postgres.py # impact, verification, check
-        └── test_stage3_postgres.py # drift/replay, lock probe, composed verification/throughput
+        ├── test_stage3_postgres.py # drift/replay, lock probe, composed verification/throughput
+        └── test_stage4_postgres.py # advanced schema introspection/drift, benchmark metadata/cache
 ```
+
+## Contributor roadmap and good first issues
+
+Start with [CONTRIBUTING.md](../CONTRIBUTING.md#good-first-issues) for scoped
+starter tasks. The future extension points most useful to contributors are:
+
+- **Database adapters:** implement `DatabaseAdapter` + `PlanIR` parser and
+  register the factory; keep analysis on shared models.
+- **Diagnostics/rules:** add plan rules in `analysis/diagnostics.py` or SQL
+  anti-patterns in `sql/patterns.py` with a unit test and docs row.
+- **ORM coverage:** add a supported safe pattern *and* a refusal test for the
+  nearest ambiguous construct; record runtime comparison evidence when a
+  framework is available.
+- **Schema modeling:** add DDL fixtures for advanced PostgreSQL objects,
+  confirm catalog output and drift normalization, and surface uncertainty as
+  notes rather than guessing.
+- **CI providers:** implement `CiProvider` and resolution from `ci.provider`;
+  keep tokens out of reports and avoid network calls when unconfigured.
+- **Refactors:** split `cli/commands/core.py` gate/report helpers and share a
+  prepared-isolation-database lifecycle helper between
+  `benchmark/orchestrator.py` and `impact/verify.py`; enable `ruff`/`mypy` in
+  CI once the baseline is clean.
 
 Module-by-module responsibilities are described in
 [architecture.md](architecture.md).
@@ -293,9 +348,28 @@ models, so they should not need database-specific changes.
 Add a renderer and template in `reporting/` and wire the format name into
 `emit_report()` / `write_report()` and the CLI `--format` choices.
 
-## Running the demo locally
+## Running the demos locally
 
-See [demo.md](demo.md). The short version:
+Stage 4 e-commerce demo (raw SQL + SQLAlchemy ORM, N+1 example, parameter
+sweeps, regression/fix migrations, scratch isolation, drift, impact, compose,
+verify, reports). From `demo/ecommerce/` with `PLANGUARD_DATABASE_URL` set:
+
+```bash
+planguard doctor --config planguard.yml
+planguard scan --dir . --check-db
+planguard benchmark --config planguard.yml --label main
+planguard check --config planguard.yml --baseline main --all-queries --no-publish
+planguard gate --config planguard-regression.yml --baseline main          # exit 10
+planguard impact analyze --config planguard-regression.yml --migration migrations/002_regression.sql --no-code
+planguard verify --config planguard-regression.yml --file migrations/003_fix.sql --no-lock-probe
+planguard drift --config planguard.yml --replay --no-fail
+planguard code map --config planguard.yml --json
+```
+
+Full runbook, expected results and honest limitations:
+[demo/ecommerce/README.md](../demo/ecommerce/README.md).
+
+Original Stage 2/3 demo: see [demo.md](demo.md). The short version:
 
 ```bash
 export PLANGUARD_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres

@@ -186,7 +186,7 @@ class _PythonExtractor(ast.NodeVisitor):
             self.generic_visit(node)
             return
         built = _build_python_builder(node.value)
-        if built is not None and built.get("orm") == "django":
+        if built is not None and built.get("orm") in {"django", "sqlalchemy"}:
             limit: Optional[int] = None
             offset: Optional[int] = None
             if isinstance(slice_node, ast.Slice):
@@ -218,14 +218,37 @@ class _PythonExtractor(ast.NodeVisitor):
             if sql and _looks_like_sql(sql, require_structure=False):
                 self._add(node, sql=sql, kind="raw_sql", description=f"{func_name}(...)")
                 handled = True
-            elif node.args and isinstance(node.args[0], ast.Call) and _call_name(node.args[0].func) in {"text", "sqlalchemy.text"}:
+            elif node.args and isinstance(node.args[0], ast.Call):
+                inner_func = _call_name(node.args[0].func) or ""
+                inner_name = inner_func.rsplit(".", 1)[-1]
+            else:
+                inner_name = ""
+            if (
+                not handled
+                and node.args
+                and isinstance(node.args[0], ast.Call)
+                and inner_name == "text"
+                and not (sql and _looks_like_sql(sql, require_structure=False))
+            ):
                 inner = _first_string_arg(node.args[0])
                 if inner and _looks_like_sql(inner, require_structure=False):
                     self._add(node, sql=inner, kind="raw_sql", orm="sqlalchemy", description="execute(text(...))")
                     handled = True
 
-        # SQLAlchemy text("...")
-        if func_name in {"text", "sqlalchemy.text"} and sql and _looks_like_sql(sql, require_structure=False):
+        # SQLAlchemy text("...") (including ``sa.text(...)`` aliases).
+        parent = self.parents.get(node)
+        parent_is_execute = (
+            isinstance(parent, ast.Call)
+            and (_call_name(parent.func) or "").endswith(".execute")
+        )
+        if parent_is_execute and (func_name in {"text", "sqlalchemy.text"} or func_name.endswith(".text")):
+            # Already attributed to the enclosing execute(...) call.
+            handled = True
+        elif (
+            (func_name in {"text", "sqlalchemy.text"} or func_name.endswith(".text"))
+            and sql
+            and _looks_like_sql(sql, require_structure=False)
+        ):
             self._add(node, sql=sql, kind="raw_sql", orm="sqlalchemy", description="text(...)")
             handled = True
 
@@ -244,7 +267,7 @@ class _PythonExtractor(ast.NodeVisitor):
             handled = True
 
         # ORM builder chains (SQLAlchemy select/query, Django QuerySet).
-        if not self._is_chained_receiver(node):
+        if not self._is_chained_receiver(node) and not self._inside_subquery_call(node):
             built = _build_python_builder(node)
             if built is not None:
                 self._record_builder(node, built)
@@ -256,6 +279,18 @@ class _PythonExtractor(ast.NodeVisitor):
             self._add(node, sql=sql, kind="raw_sql", description=f"{func_name}(...)")
 
         self.generic_visit(node)
+
+    def _inside_subquery_call(self, node: ast.AST) -> bool:
+        """True when a builder is embedded in Subquery()/Exists() wrappers.
+
+        Such fragments are not standalone workload queries; attributing them
+        separately would overstate what the extraction covers.
+        """
+        parent = self.parents.get(node)
+        if not isinstance(parent, ast.Call):
+            return False
+        name = (_call_name(parent.func) or "").rsplit(".", 1)[-1]
+        return name in {"Subquery", "Exists", "subquery", "scalar_subquery", "exists"}
 
     def _record_builder(
         self,
@@ -357,6 +392,13 @@ def _build_python_builder(node: ast.Call) -> Optional[dict[str, Any]]:
     if root_name in {"select", "sqlalchemy.select"}:
         if root.args:
             sa_model, _ = _sa_model_from_expr(root.args[0])
+        if sa_model is None:
+            # ``select(func.count()).select_from(Order)`` names the model later.
+            for call in calls[1:]:
+                if _chain_method_name(call) == "select_from" and call.args:
+                    sa_model, _ = _sa_model_from_expr(call.args[0])
+                    if sa_model:
+                        break
         root_kind = "select"
     elif root_name.endswith(".query") and root.args:
         sa_model, _ = _sa_model_from_expr(root.args[0])
@@ -458,8 +500,9 @@ def _sqlalchemy_expr(node: ast.AST, model: str) -> Optional[str]:
         return f"NOT ({inner})" if inner else None
     if isinstance(node, ast.Compare):
         left = node.left
-        # Column.in_([...]) appears as a Call, handled below.
-        left_sql = _sa_ref(left, model) if not isinstance(left, ast.Call) else None
+        # Column.in_([...]) appears as a Call, handled below. Aggregates such
+        # as func.sum(Order.total) > 100 are translated via _sa_column.
+        left_sql = _sa_ref(left, model) if not isinstance(left, ast.Call) else _sa_column(left, model)
         if left_sql is None:
             return None
         parts: list[str] = []
@@ -471,6 +514,8 @@ def _sqlalchemy_expr(node: ast.AST, model: str) -> Optional[str]:
                 and comparator.value.id[:1].isupper()
             ):
                 literal: Optional[str] = f'"{comparator.attr}"'
+            elif isinstance(comparator, ast.Call):
+                literal = _sa_column(comparator, model)
             else:
                 literal = _py_literal(comparator, model=model)
             if literal is None:
@@ -496,10 +541,27 @@ def _sqlalchemy_expr(node: ast.AST, model: str) -> Optional[str]:
         return " AND ".join(parts) if parts else None
     if isinstance(node, ast.Call):
         func = node.func
+        call_name = (_call_name(func) or "").rsplit(".", 1)[-1]
+        if call_name in {"and_", "or_", "not_"}:
+            parts = [_sqlalchemy_expr(arg, model) for arg in node.args]
+            if not parts or any(part is None for part in parts):
+                return None
+            resolved = [part for part in parts if part is not None]
+            if call_name == "not_":
+                if len(resolved) != 1:
+                    return None
+                return f"NOT ({resolved[0]})"
+            joiner = " AND " if call_name == "and_" else " OR "
+            joined = joiner.join(resolved)
+            return f"({joined})" if len(resolved) > 1 else resolved[0]
         if isinstance(func, ast.Attribute):
             attr = func.attr
             col = _sa_ref(func.value, model)
             if attr in {"in_", "notin_"} and node.args:
+                # Only literal lists/tuples are translated; subqueries and
+                # opaque parameter sequences are refused conservatively.
+                if not isinstance(node.args[0], (ast.List, ast.Tuple, ast.Set)):
+                    return None
                 literal = _py_literal(node.args[0], model=model)
                 if col and literal:
                     return f"{col} {'NOT IN' if attr == 'notin_' else 'IN'} {literal}"
@@ -571,6 +633,10 @@ def _build_sqlalchemy(root: ast.Call, calls: list[ast.Call], model: str, root_ki
         method = _chain_method_name(call)
         if method is None:
             continue
+        if method in {"scalar_subquery", "subquery", "cte", "alias"}:
+            # A subquery/CTE fragment is not a standalone benchmark query and
+            # its column scope cannot be reconstructed safely.
+            return None
         if method in {"filter", "filter_by"}:
             for arg in call.args:
                 expr = _sqlalchemy_expr(arg, model)
@@ -643,6 +709,11 @@ def _build_sqlalchemy(root: ast.Call, calls: list[ast.Call], model: str, root_ki
                     unresolved = True
                 else:
                     offset = parsed
+        elif method == "select_from":
+            # Model was already resolved from select_from in _build_python_builder.
+            target_model, _ = _sa_model_from_expr(call.args[0]) if call.args else (None, None)
+            if target_model is None or target_model != model:
+                unresolved = True
         elif method == "distinct":
             if call.args:
                 unresolved = True
@@ -685,6 +756,12 @@ def _sa_column(node: ast.AST, model: str) -> Optional[str]:
         return f'"{node.id}"'
     if isinstance(node, ast.Call):
         name = _call_name(node.func) or ""
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "label":
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                inner_expr = _sa_column(node.func.value, model)
+                if inner_expr:
+                    return f'{inner_expr} AS "{node.args[0].value}"'
+            return None
         if name.endswith("count"):
             return "COUNT(*)"
         if name.endswith(("sum", "avg", "min", "max")) and node.args:
@@ -702,7 +779,10 @@ def _sa_order(node: ast.AST, model: str) -> Optional[str]:
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         attr = node.func.attr
         if attr in {"desc", "asc"}:
-            inner = _sa_ref(node.func.value, model)
+            if isinstance(node.func.value, ast.Call):
+                inner = _sa_column(node.func.value, model)
+            else:
+                inner = _sa_ref(node.func.value, model)
             return f"{inner} {attr.upper()}" if inner else None
         if attr in {"nullsfirst", "nullslast", "desc", "asc"}:
             base = _sa_order(node.func.value, model)
@@ -710,6 +790,9 @@ def _sa_order(node: ast.AST, model: str) -> Optional[str]:
                 return f"{base} {'NULLS FIRST' if attr == 'nullsfirst' else 'NULLS LAST' if attr == 'nullslast' else attr.upper()}"
         if attr in {"label"}:
             return _sa_order(node.func.value, model) if isinstance(node.func.value, ast.Call) else _sa_ref(node.func.value, model)
+        return _sa_column(node, model)
+    if isinstance(node, ast.Call):
+        return _sa_column(node, model)
     if isinstance(node, ast.Attribute):
         return _sa_ref(node, model)
     return None
@@ -723,11 +806,15 @@ def _django_lookup_sql(field: str, lookup: str, value: ast.AST) -> Optional[str]
             return f"{col} IS {'NULL' if value.value else 'NOT NULL'}"
         return None
     if lookup in {"in", "range"}:
+        if not isinstance(value, (ast.List, ast.Tuple)):
+            # Subqueries, QuerySets and opaque parameter collections are not
+            # approximated as single placeholders.
+            return None
         if literal is None:
             return None
         if lookup == "in":
             return f"{col} IN {literal}"
-        if isinstance(value, (ast.List, ast.Tuple)) and len(value.elts) == 2:
+        if len(value.elts) == 2:
             lo = _py_literal(value.elts[0])
             hi = _py_literal(value.elts[1])
             if lo and hi:
@@ -1385,9 +1472,21 @@ def _csharp_expr_to_sql(expr: str, param: str) -> Optional[str]:
     ):
         return None
 
-    # Member access chains: param.Prop or param.Prop.SubProp
+    # Member access chains: allow param.Prop and nullable param.Prop.Value,
+    # but refuse navigation chains (param.Navigation.Property): their JOIN is
+    # implicit in EF Core and cannot be reconstructed from the expression alone.
+    member_chain_error = False
+
     def member(match: re.Match[str]) -> str:
+        nonlocal member_chain_error
         prop = match.group(1)
+        full = match.group(0)
+        parts = [part for part in full[len(param) :].split(".") if part]
+        if len(parts) == 2 and parts[1] == "Value":
+            return f'"{prop}"'
+        if len(parts) != 1:
+            member_chain_error = True
+            return full
         return f'"{prop}"'
 
     protected = re.sub(
@@ -1395,6 +1494,8 @@ def _csharp_expr_to_sql(expr: str, param: str) -> Optional[str]:
         member,
         protected,
     )
+    if member_chain_error:
+        return None
 
     # Boolean / null / null-comparison operators.
     protected = protected.replace("&&", " AND ").replace("||", " OR ")

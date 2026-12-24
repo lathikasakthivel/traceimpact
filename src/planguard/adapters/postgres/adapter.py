@@ -336,12 +336,24 @@ class PostgresAdapter(DatabaseAdapter):
         return [r[0] for r in rows]
 
     def introspect_catalog(self, *, schemas: Optional[list[str]] = None):
-        """Read tables, columns, constraints and indexes from PostgreSQL.
+        """Read tables, columns, constraints, indexes and advanced objects.
 
         Read-only: only catalog queries are executed. By default the current
-        schema is inspected; pass ``schemas`` to inspect named schemas.
+        schema is inspected; pass ``schemas`` to inspect named schemas. Newer
+        PostgreSQL objects (views, matviews, sequences, enums, partitioning)
+        are introspected best-effort; failures are recorded in
+        ``catalog.notes`` instead of aborting drift detection.
         """
-        from planguard.impact.catalog import IndexDef, SchemaCatalog, TableDef
+        import re
+
+        from planguard.impact.catalog import (
+            IndexDef,
+            SchemaCatalog,
+            SequenceDef,
+            TableDef,
+            TypeDef,
+            ViewDef,
+        )
 
         if schemas is None:
             rows = self.execute("SELECT current_schema()")
@@ -358,30 +370,59 @@ class PostgresAdapter(DatabaseAdapter):
             """
             SELECT c.relname, a.attname,
                    pg_catalog.format_type(a.atttypid, a.atttypmod),
-                   a.attnotnull
+                   a.attnotnull,
+                   pg_get_expr(ad.adbin, ad.adrelid) AS default_expr,
+                   a.attgenerated,
+                   a.attidentity
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             LEFT JOIN pg_attribute a
               ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+            LEFT JOIN pg_attrdef ad
+              ON ad.adrelid = c.oid AND ad.adnum = a.attnum
             WHERE c.relkind IN ('r', 'p')
               AND n.nspname = ANY(%(schemas)s)
             ORDER BY n.nspname, c.relname, a.attnum
             """,
             {"schemas": schema_list},
         )
-        for relname, attname, data_type, attnotnull in column_rows:
+        for relname, attname, data_type, attnotnull, default_expr, attgenerated, attidentity in column_rows:
             table_name = str(relname).lower()
             table = catalog.tables.setdefault(table_name, TableDef(name=table_name))
             if attname:
-                table.columns[str(attname).lower()] = str(data_type or "").lower()
+                col_name = str(attname).lower()
+                type_text = str(data_type or "").lower()
+                table.columns[col_name] = type_text
+                generated = None
+                if attgenerated:
+                    generated = default_expr
+                table.column_details[col_name] = {
+                    "type": type_text,
+                    "not_null": bool(attnotnull),
+                    "default": None if attgenerated else default_expr,
+                    "generated": generated,
+                    "identity": (
+                        "always" if str(attidentity) == "a" else ("by_default" if str(attidentity) == "d" else None)
+                    ),
+                }
             if attnotnull:
                 table.constraints.add("not_null")
 
         constraint_rows = self.execute(
             """
-            SELECT c.relname, con.conname, con.contype
+            SELECT c.relname, con.conname, con.contype,
+                   pg_get_constraintdef(con.oid) AS definition,
+                   ARRAY(
+                       SELECT a.attname
+                       FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                       JOIN pg_attribute a
+                         ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                       ORDER BY k.ord
+                   ) AS columns,
+                   rc.relname AS ref_table
             FROM pg_constraint con
             JOIN pg_class c ON c.oid = con.conrelid
+            LEFT JOIN pg_class rc ON rc.oid = con.confrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p')
               AND n.nspname = ANY(%(schemas)s)
@@ -396,7 +437,7 @@ class PostgresAdapter(DatabaseAdapter):
             "c": "check",
             "x": "exclusion",
         }
-        for relname, conname, contype in constraint_rows:
+        for relname, conname, contype, definition, columns, ref_table in constraint_rows:
             table_name = str(relname).lower()
             table = catalog.tables.setdefault(table_name, TableDef(name=table_name))
             kind = kind_map.get(str(contype))
@@ -404,7 +445,71 @@ class PostgresAdapter(DatabaseAdapter):
                 table.constraints.add(kind)
             if conname:
                 table.constraints.add(str(conname).lower())
+            detail: dict[str, Any] = {
+                "kind": kind or str(contype or ""),
+                "name": str(conname).lower() if conname else None,
+                "columns": [str(c).lower() for c in (columns or [])],
+                "definition": str(definition or ""),
+            }
+            if ref_table:
+                detail["references_table"] = str(ref_table).lower()
+                definition_text = str(definition or "")
+                delete_match = re.search(r"ON DELETE ([A-Z ]+?)(?: ON UPDATE| DEFERRABLE| NOT DEFERRABLE|$)", definition_text)
+                if delete_match:
+                    detail["on_delete"] = delete_match.group(1).strip()
+                update_match = re.search(r"ON UPDATE ([A-Z ]+?)(?: DEFERRABLE| NOT DEFERRABLE|$)", definition_text)
+                if update_match:
+                    detail["on_update"] = update_match.group(1).strip()
+            table.constraint_details.append(detail)
 
+        # ---- partitioning / inheritance ---------------------------------
+        try:
+            partition_rows = self.execute(
+                """
+                SELECT c.relname,
+                       pg_get_partkeydef(c.oid) AS partkey,
+                       c.relispartition,
+                       CASE WHEN c.relispartition
+                            THEN pg_get_expr(c.relpartbound, c.oid)
+                       END AS partbound
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p')
+                  AND n.nspname = ANY(%(schemas)s)
+                """,
+                {"schemas": schema_list},
+            )
+            for relname, partkey, is_partition, partbound in partition_rows:
+                table = catalog.tables.setdefault(str(relname).lower(), TableDef(name=str(relname).lower()))
+                if partkey:
+                    table.partition_by = str(partkey)
+                if is_partition and partbound:
+                    table.partition_bound = str(partbound)
+            parent_rows = self.execute(
+                """
+                SELECT c.relname, pc.relname AS parent_name
+                FROM pg_class c
+                JOIN pg_inherits inh ON inh.inhrelid = c.oid
+                JOIN pg_class pc ON pc.oid = inh.inhparent
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = ANY(%(schemas)s)
+                  AND c.relkind IN ('r', 'p')
+                  AND pc.relkind IN ('r', 'p')
+                """,
+                {"schemas": schema_list},
+            )
+            for relname, parent_name in parent_rows:
+                table_name = str(relname).lower()
+                table = catalog.tables.setdefault(table_name, TableDef(name=table_name))
+                parent_key = str(parent_name).lower()
+                if table.partition_of is None and table.partition_bound is not None:
+                    table.partition_of = parent_key
+                elif parent_key not in table.inherits:
+                    table.inherits.append(parent_key)
+        except Exception as exc:  # pragma: no cover - defensive for older servers
+            catalog.notes.append(f"Partition metadata could not be introspected: {exc}")
+
+        # ---- indexes ------------------------------------------------------
         index_rows = self.execute(
             """
             SELECT
@@ -418,9 +523,16 @@ class PostgresAdapter(DatabaseAdapter):
                     SELECT a.attname
                     FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
                     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                    WHERE k.attnum > 0
+                    WHERE k.attnum > 0 AND k.ord <= i.indnkeyatts
                     ORDER BY k.ord
-                ) AS columns
+                ) AS columns,
+                ARRAY(
+                    SELECT a.attname
+                    FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                    WHERE k.attnum > 0 AND k.ord > i.indnkeyatts
+                    ORDER BY k.ord
+                ) AS include_columns
             FROM pg_index i
             JOIN pg_class ci ON ci.oid = i.indexrelid
             JOIN pg_class ct ON ct.oid = i.indrelid
@@ -435,21 +547,177 @@ class PostgresAdapter(DatabaseAdapter):
             """,
             {"schemas": schema_list},
         )
+        key_terms: dict[str, list[tuple[int, str]]] = {}
+        try:
+            key_rows = self.execute(
+                """
+                SELECT ci.relname, k.ord, pg_get_indexdef(i.indexrelid, k.ord::int, true)
+                FROM pg_index i
+                JOIN pg_class ci ON ci.oid = i.indexrelid
+                JOIN pg_class ct ON ct.oid = i.indrelid
+                JOIN pg_namespace n ON n.oid = ct.relnamespace
+                CROSS JOIN LATERAL generate_series(1, i.indnkeyatts) AS k(ord)
+                WHERE n.nspname = ANY(%(schemas)s)
+                  AND ct.relkind IN ('r', 'p')
+                ORDER BY ci.relname, k.ord
+                """,
+                {"schemas": schema_list},
+            )
+            for index_name, ord_value, term_text in key_rows:
+                key_terms.setdefault(str(index_name).lower(), []).append((int(ord_value), str(term_text)))
+        except Exception as exc:  # pragma: no cover
+            catalog.notes.append(f"Index key expressions could not be introspected: {exc}")
+
+        plain_column_re = re.compile(
+            r'^"?([A-Za-z_][A-Za-z0-9_$]*)"?(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?(?:\s+[A-Za-z_][A-Za-z0-9_.]*)?$'
+        )
         for row in index_rows:
-            name, table_name, method, is_unique, definition, predicate, columns = row
+            name, table_name, method, is_unique, definition, predicate, columns, include_columns = row
             index_name = str(name).lower()
             table_key = str(table_name).lower()
+            terms: list[dict[str, Any]] = []
+            ordered_terms = sorted(key_terms.get(index_name, []))
+            expression_terms: list[str] = []
+            plain_columns: list[str] = []
+            for _ord, raw_term in ordered_terms:
+                term_text = raw_term.strip()
+                upper_term = term_text.upper()
+                desc = bool(re.search(r"\sDESC(?:\s+NULLS\s+(?:FIRST|LAST))?(?:\s+[A-Za-z_][A-Za-z0-9_.]*)?$", upper_term))
+                plain = plain_column_re.match(term_text)
+                if plain and "(" not in term_text:
+                    col_name = plain.group(1).lower()
+                    plain_columns.append(col_name)
+                    terms.append(
+                        {
+                            "kind": "column",
+                            "column": col_name,
+                            "expression": col_name,
+                            "desc": desc,
+                            "nulls_first": desc,
+                            "opclass": None,
+                        }
+                    )
+                else:
+                    stripped = re.sub(
+                        r"\s+(?:ASC|DESC)(?:\s+NULLS\s+(?:FIRST|LAST))?(?:\s+[A-Za-z_][A-Za-z0-9_.]*)?$",
+                        "",
+                        term_text,
+                        flags=re.IGNORECASE,
+                    )
+                    expression_terms.append(stripped)
+                    terms.append(
+                        {
+                            "kind": "expression",
+                            "column": None,
+                            "expression": stripped,
+                            "desc": desc,
+                            "nulls_first": desc,
+                            "opclass": None,
+                        }
+                    )
+            if not plain_columns and columns:
+                plain_columns = [str(c).lower() for c in columns]
             index_def = IndexDef(
                 name=index_name,
                 table=table_key,
-                columns=[str(c).lower() for c in (columns or [])],
+                columns=plain_columns,
                 unique=bool(is_unique),
                 using=str(method or "btree").lower(),
                 where=predicate,
                 raw=definition or "",
+                include=[str(c).lower() for c in (include_columns or [])],
+                expressions=expression_terms,
+                terms=terms,
             )
             catalog.indexes[index_name] = index_def
             catalog.tables.setdefault(table_key, TableDef(name=table_key)).indexes.add(index_name)
+
+        # ---- views and materialized views --------------------------------
+        try:
+            view_rows = self.execute(
+                """
+                SELECT c.relname, c.relkind, pg_get_viewdef(c.oid, true) AS definition
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('v', 'm')
+                  AND n.nspname = ANY(%(schemas)s)
+                ORDER BY c.relname
+                """,
+                {"schemas": schema_list},
+            )
+            for relname, relkind, definition in view_rows:
+                name = str(relname).lower()
+                materialized = str(relkind) == "m"
+                view_def = ViewDef(
+                    name=name,
+                    definition=str(definition or "").strip(),
+                    materialized=materialized,
+                    depends_on=[],
+                    raw="",
+                )
+                target = catalog.materialized_views if materialized else catalog.views
+                target[name] = view_def
+        except Exception as exc:  # pragma: no cover
+            catalog.notes.append(f"Views could not be introspected: {exc}")
+
+        # ---- sequences ----------------------------------------------------
+        try:
+            sequence_rows = self.execute(
+                """
+                SELECT s.sequencename, s.start_value, s.increment_by, s.min_value, s.max_value, s.cycle
+                FROM pg_sequences s
+                JOIN pg_class c ON c.relname = s.sequencename
+                JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = s.schemaname
+                WHERE s.schemaname = ANY(%(schemas)s)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pg_depend d
+                      WHERE d.classid = 'pg_class'::regclass
+                        AND d.objid = c.oid
+                        AND d.deptype IN ('i', 'a')
+                  )
+                ORDER BY s.sequencename
+                """,
+                {"schemas": schema_list},
+            )
+            for seq_name, start_value, increment_by, min_value, max_value, cycle in sequence_rows:
+                name = str(seq_name).lower()
+                catalog.sequences[name] = SequenceDef(
+                    name=name,
+                    start=str(start_value) if start_value is not None else None,
+                    increment=str(increment_by) if increment_by is not None else None,
+                    minvalue=str(min_value) if min_value is not None else None,
+                    maxvalue=str(max_value) if max_value is not None else None,
+                    cycle=bool(cycle),
+                )
+        except Exception as exc:  # pragma: no cover
+            catalog.notes.append(f"Sequences could not be introspected: {exc}")
+
+        # ---- enum types ---------------------------------------------------
+        try:
+            type_rows = self.execute(
+                """
+                SELECT t.typname, array_agg(e.enumlabel ORDER BY e.enumsortorder)
+                FROM pg_type t
+                JOIN pg_enum e ON e.enumtypid = t.oid
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname = ANY(%(schemas)s)
+                GROUP BY t.typname
+                ORDER BY t.typname
+                """,
+                {"schemas": schema_list},
+            )
+            for type_name, values in type_rows:
+                name = str(type_name).lower()
+                labels = [str(v) for v in (values or [])]
+                catalog.types[name] = TypeDef(
+                    name=name,
+                    kind="enum",
+                    values=labels,
+                    definition=f"ENUM ({', '.join(repr(v) for v in labels)})",
+                )
+        except Exception as exc:  # pragma: no cover
+            catalog.notes.append(f"Enum types could not be introspected: {exc}")
+
         return catalog
 
     def measure_write_cost(

@@ -1,8 +1,9 @@
 # Contributing to PlanGuard
 
-Thanks for considering a contribution. PlanGuard is an open-source,
-local-first PostgreSQL performance engineering platform; contributions of code,
-tests, docs, bug reports and design feedback are welcome.
+Thanks for considering a contribution. PlanGuard is an open-source, local-first
+PostgreSQL performance engineering platform; contributions of code, tests, docs,
+fixtures, bug reports and design feedback are welcome. Participants are
+expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Ground rules
 
@@ -12,7 +13,11 @@ tests, docs, bug reports and design feedback are welcome.
 - Do not use mocks as substitutes for real functionality in product code.
   Tests may use doubles, and integration tests should exercise real
   PostgreSQL.
-- Never mutate a non-isolated target database without explicit opt-in.
+- Never mutate a non-isolated target database without explicit opt-in, and
+  never auto-apply migrations. See [ADR 0002](docs/adr/0002-external-target-safety.md).
+- Preserve local-first defaults: no mandatory telemetry, cloud account or
+  hosted service; no new required dependency unless clearly justified.
+- Redact credentials/DSNs/tokens in output, logs, reports and tests.
 - Update docs and `CHANGELOG.md` with user-facing changes.
 
 ## Getting started
@@ -21,25 +26,86 @@ tests, docs, bug reports and design feedback are welcome.
 git clone <your-plan-guard-checkout> planguard
 cd planguard
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev,api]"
-python -m pytest -o addopts="" -q -m "not integration"
 python -m pyflakes src/planguard tests
+python -m pytest -o addopts="" -q -m "not integration"
 ```
 
 Integration tests need a reachable PostgreSQL with `CREATEDB`:
 
 ```bash
+# Linux/macOS
 export PLANGUARD_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+# Windows PowerShell
+$env:PLANGUARD_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/postgres"
 python -m pytest -o addopts="" -q -m integration tests/integration
 ```
 
-See [docs/development.md](docs/development.md) for the test map, layout and
-conventions.
+The integrations create and drop their own `planguard_it_*` databases; never
+point them at a database server you do not own. Absolute paths from a config
+file are resolved against the config directory, so all commands work from any
+shell.
+
+See [docs/development.md](docs/development.md) for the test map, repository
+layout, module boundaries, extension points and demo instructions. Design
+decisions are recorded as [ADRs](docs/adr/README.md).
+
+## Ways to contribute
+
+You do not need to write database internals to help:
+
+- **Docs and runbooks:** fix unclear steps, add Windows/Linux/macOS examples,
+  or improve error/troubleshooting pages.
+- **Fixtures:** add realistic SQL/migration/plan fixtures with tests (for
+  example a PostgreSQL pattern PlanGuard models incorrectly).
+- **Diagnostics:** add a SQL anti-pattern or plan diagnostic with tests.
+- **ORM extraction:** add a supported builder pattern *with* a runtime
+  comparison where available, or add a refusal test for an ambiguous pattern.
+- **Adapters / CI providers:** implement an extension against an existing
+  interface.
+- **Issues:** report bugs with `planguard doctor` output, redacted config and
+  exit codes using the issue templates.
+
+### Good first issues
+
+These are scoped, testable starting points that fit the current architecture.
+Open an issue (or comment on an existing one) before larger changes.
+
+| Area | Starter task | Where to start |
+|---|---|---|
+| SQL patterns | Add a sqlglot AST anti-pattern rule plus unit test and docs table row. | `src/planguard/sql/patterns.py`, `tests/unit/test_sql_patterns.py` |
+| Plan diagnostics | Add a plan-rule diagnostic with an evidence dict and fixture. | `src/planguard/analysis/diagnostics.py`, `tests/unit/test_diagnostics.py` |
+| Index advisor | Improve composite-column ordering or add a coverage test for expression/partial indexes. | `src/planguard/analysis/index_advisor.py`, `tests/unit/test_index_advisor.py` |
+| ORM extraction | Support another safe SQLAlchemy/Django/EF Core read pattern with a refusal test for the nearest ambiguous case. | `src/planguard/code_attribution/extractor.py`, `tests/fixtures/orm/` |
+| Schema modeling | Add a DDL pattern fixture (partition bound, generated column, constraint detail) and assert catalog output. | `src/planguard/impact/catalog.py`, `src/planguard/sql/dependencies.py` |
+| Benchmark reproducibility | Add a statistical edge-case test for sample sufficiency/noise/CI behaviour. | `src/planguard/analysis/statistics.py`, `tests/unit/test_reproducibility.py` |
+| Onboarding | Improve a platform-specific next step or connection error hint with a test. | `src/planguard/discovery.py`, `tests/unit/test_onboarding.py` |
+| Demo | Extend the e-commerce demo with another realistic query or migration scenario. | `demo/ecommerce/` |
+| CI providers | Document or implement another provider behind the `CiProvider` interface. | `src/planguard/ci/`, `docs/ci-cd.md` |
+
+### Future extension points
+
+- **Database adapters:** implement `DatabaseAdapter` and a plan parser into
+  `PlanIR`; register the factory in `adapters/__init__.py`. Analysis, storage
+  and reporting consume `PlanIR`/shared models.
+- **Diagnostic rules / SQL patterns / index heuristics:** see
+  [docs/development.md](docs/development.md#adding-things).
+- **Report formats:** add a renderer/template in `reporting/` and wire format
+  names through `emit_report()`/`write_report()` and CLI choices.
+- **Source languages:** extend `code_attribution/extractor.py`; mapping by qid
+  and fingerprint is language-agnostic.
+- **Fix candidate kinds:** extend `impact/candidates.py`, composition and
+  verification safety rules together.
+- **Metadata store:** mirror the `SQLiteStore` interface for a shared backend
+  while keeping SQLite the zero-config default.
+- **Module boundaries:** keep `sql/` and `analysis/` small and pure where
+  practical; keep database access behind adapters; keep migration SQL
+  unexecuted against external targets.
 
 ## Reporting bugs
 
-Open an issue with:
+Open an issue with the bug report template. Include:
 
 - PlanGuard version (`planguard --version`), Python version, PostgreSQL version
   and OS;
@@ -47,29 +113,38 @@ Open an issue with:
   credentials);
 - the full error message / exit code, and the relevant report or JSON output
   (redact any sensitive SQL or data);
-- whether `isolation.mode` was `scratch`, `docker` or `none`.
+- whether `isolation.mode` was `scratch`, `docker` or `none`;
+- `planguard doctor` output and the query's directives.
 
-If a benchmark result looks wrong, include `planguard doctor` output and the
-query's directives, and say whether the query has side effects outside a
-transaction (sequence calls, `pg_notify`, foreign functions, …).
+If a benchmark result looks wrong, include whether the query has side effects
+outside a transaction (sequence calls, `pg_notify`, foreign functions, ...).
+For security issues (unintended writes to a non-isolated database, credential
+leakage), report privately to maintainers rather than opening a public issue
+with exploit details.
 
 ## Suggesting features
 
-Open an issue describing the problem, the workflow you want, and which layer it
-belongs to (adapter, analysis rule, index heuristic, CLI, report, integration).
+Open an issue describing the problem, the workflow you want and which layer it
+belongs to (adapter, SQL/schema modeling, analysis, benchmark/isolation, code
+attribution, impact/verification, CI/reporting, onboarding/CLI, docs).
 [ROADMAP.md](ROADMAP.md) lists the intended direction; the architecture in
-[docs/architecture.md](docs/architecture.md) describes extension points.
+[docs/architecture.md](docs/architecture.md) describes extension points. A
+proposal that adds a hosted dependency needs a strong justification; optional,
+local-first extensions are preferred.
 
 ## Pull requests
 
 1. Fork the repository and create a topic branch.
-2. Add or update tests for the behaviour you change.
+2. Add or update tests for the behaviour you change (unit tests for logic,
+   integration tests where PostgreSQL behaviour matters).
 3. Run `python -m pyflakes src/planguard tests`, the unit tests and — when
    PostgreSQL is available — the integration tests.
-4. Update the relevant docs (`README.md`, `docs/*.md`) and add an entry under
-   `Unreleased` in `CHANGELOG.md`.
-5. Describe in the PR what changed, why, how it was verified (commands and
-   results), and any limitations or follow-ups.
+4. Update the relevant docs (`README.md`, `docs/*.md`), and add an entry under
+   `Unreleased` in `CHANGELOG.md`. Add an ADR for decisions affecting module
+   boundaries, safety rules, public interfaces or stored data.
+5. Fill in the PR template: what changed, why, how it was verified (commands
+   and actual results), and any limitations or follow-ups. Label unverified
+   environment coverage honestly.
 
 ### Coding standards
 
@@ -111,11 +186,9 @@ for checklists and the files to touch.
 
 ## Security
 
-PlanGuard runs locally and never uploads data. If you find a security issue
-(for example a way a crafted query/config causes unintended writes to a
-non-isolated database, or DSN credentials leak into logs/reports), please
-report it privately to the maintainers rather than opening a public issue with
-exploit details. Redact credentials in all public reports and examples.
+PlanGuard runs locally and never uploads source code, SQL or plans. If you
+find a security issue, report it privately to the maintainers. Redact
+credentials in all public reports and examples.
 
 ## License
 

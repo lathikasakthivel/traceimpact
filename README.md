@@ -8,7 +8,7 @@ happened, recommends and tests indexes, and turns all of it into a CI/CD gate.
 Everything runs on your machine. There is no mandatory SaaS, no upload, and
 the only metadata store is a SQLite file in your project (`.planguard/planguard.db`).
 
-> **Project status:** `0.3.0` (alpha). Stage 3 implementation and internal
+> **Project status:** `0.4.0` (alpha). Stage 4 implementation and internal
 > validation are complete. Final end-to-end acceptance testing and
 > production-readiness sign-off are pending; see
 > [docs/project-status.md](docs/project-status.md).
@@ -28,16 +28,16 @@ PlanGuard closes that loop:
 | Stage | What PlanGuard does |
 |---|---|
 | **Capture** | Normalises PostgreSQL `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` output into a database-agnostic **PlanIR** tree. |
-| **Benchmark** | Runs queries with warmup, repeated timed iterations, optional concurrency and dataset scaling, in a scratch database, an ephemeral Docker container, or an external database. |
+| **Benchmark** | Runs queries with warmup, repeated timed iterations, named sampling profiles (`quick`/`standard`/`thorough`), warm/cold session cache policy, environment metadata, optional concurrency and dataset scaling, in a scratch database, an ephemeral Docker container, or an external database. |
 | **Diagnose** | Plan rules (seq scans, nested loops, row-estimate errors, disk spills, repeated scans, buffer reads) plus SQL anti-pattern analysis (leading-wildcard `LIKE`, functions on columns, deep `OFFSET`, …). |
 | **Version** | Stores content-addressed baselines with labels (`main`, `release-1.4`, …), exportable/importable as JSON. |
-| **Compare** | Combines latency delta, buffer reads, plan-structure changes and estimate errors into a 0–100 regression score, backed by Welch's t-test, Mann-Whitney U and Cohen's d. |
+| **Compare** | Combines latency delta, buffer reads, plan-structure changes and estimate errors into a 0–100 regression score, backed by Welch's t-test, Mann-Whitney U, Cohen's d, bootstrap confidence intervals, noise/sample-sufficiency checks and environment comparability warnings. |
 | **Explain** | Layered causality: plan-level → operator-level → statistical → code/commit attribution. |
 | **Optimise** | Index advisor with composite/GIN/join-key heuristics, HypoPG verification when installed, redundancy detection, and isolated `index test` for read benefit vs. write overhead. |
 | **Gate** | `planguard gate` runs the benchmark, compares against a baseline, writes HTML/JSON/Markdown reports and exits with a stable code for CI. |
 | **Discover** | `planguard scan` / `planguard init` inspect the project (frameworks, SQL files, embedded SQL, migrations, seeds, PostgreSQL URLs) without executing code or modifying databases. |
 | **Attribute** | Extracts SQL from Python and C# source, reconstructs representative PostgreSQL SQL from SQLAlchemy, Django QuerySet and EF Core LINQ builder chains, and maps it to benchmark queries by `planguard:qid` tag or SQL fingerprint. |
-| **Impact** | `planguard impact` builds versioned schema catalogs from migrations (including dynamic/conditional migration analysis), diffs them, attributes code/SQL/schema changes to affected queries, ranks re-benchmarking priority and proposes fix candidates. |
+| **Impact** | `planguard impact` builds versioned schema catalogs from migrations (advanced PostgreSQL DDL, composite/partial/expression/covering indexes, constraints, generated columns, partitions, views, sequences; dynamic/conditional SQL annotated as notes), separates confirmed from inferred dependency columns, diffs them, attributes code/SQL/schema changes to affected queries, ranks re-benchmarking priority and proposes fix candidates. |
 | **Drift** | `planguard drift` introspects a live PostgreSQL schema (or an isolated migration replay) and compares it with the migration-defined catalog, reporting missing/extra indexes, columns, constraints and type changes. |
 | **Verify** | `planguard verify` measures a candidate fix (or several composed candidates) before/after in isolation, compares both against the stored baseline and reports read benefit plus write/storage/lock-contention/throughput trade-offs. |
 | **PR check** | `planguard check` benchmarks only changed/affected queries, compares against the target branch baseline, and publishes a GitHub Check run + idempotent PR comment or a GitLab commit status + idempotent MR note (or a local summary). |
@@ -57,8 +57,17 @@ The differentiation is the integrated pre-merge workflow, not branding:
 | SQL regression benchmarks | RegreSQL | Run SQL query suites and compare results/timings | PlanGuard adds plan-aware regression scoring, causality, parameter sweeps, baselines, CI gating and migration impact. |
 | Query drift / SQL linters | QueryDrift, Praxion, SQLFluff-style tools | Detect changed or risky SQL statically | PlanGuard measures real execution plans and ties changed migrations/code to affected queries with measured before/after evidence. |
 
-Technically defensible capabilities in 0.3.0:
+Technically defensible capabilities in 0.4.0:
 
+- **Reproducible benchmarks with explicit uncertainty** — named sampling
+  profiles, recorded cache policy and environment metadata, environment
+  comparability checks, variability/sample-sufficiency reporting, bootstrap
+  confidence intervals and plan-vs-timing separation.
+- **Advanced PostgreSQL schema modeling with surfaced uncertainty** — complex
+  DDL, partial/expression/covering indexes, constraints, generated columns,
+  partitions, views and sequences; dynamic/procedural SQL is annotated, not
+  expanded; dependency attribution separates confirmed columns from inferred
+  ones.
 - **Change-to-query attribution** across versioned migration catalogs, changed SQL
   files and application code, with source references and affected schema objects.
 - **Live schema introspection and drift detection** against real PostgreSQL
@@ -89,6 +98,16 @@ Technically defensible capabilities in 0.3.0:
 ---
 
 ## Installation
+
+The intended installed workflow is:
+
+```bash
+pip install planguard
+planguard init
+planguard scan
+planguard benchmark --label main
+planguard check --baseline main
+```
 
 Releases are built and published from version tags (`v*`) by
 `.github/workflows/release.yml` using PyPI trusted publishing and `pypa/gh-action-pypi-publish`.
@@ -171,8 +190,23 @@ drops it afterwards. PlanGuard **never** mutates a non-isolated target database
 unless you explicitly opt in (`isolation.mode: none` plus
 `benchmarks.setup_target: true`).
 
-For a complete runnable example with an intentionally bad query workload, a
-simulated regression migration and a fix, see the [demo](docs/demo.md):
+The Stage 4 e-commerce demo (`demo/ecommerce/`) adds six related tables, raw
+SQL and SQLAlchemy ORM queries, parameter sweeps, an N+1 example, advanced
+schema drift, composition and isolated verification. Runbook and expected
+results: [demo/ecommerce/README.md](demo/ecommerce/README.md).
+
+```bash
+cd demo/ecommerce
+export PLANGUARD_DATABASE_URL=postgresql://postgres@localhost:5432/postgres
+planguard doctor --config planguard.yml
+planguard scan --dir . --check-db
+planguard benchmark --config planguard.yml --label main
+planguard check --config planguard.yml --baseline main --all-queries --no-publish
+planguard gate --config planguard-regression.yml --baseline main   # exit 10
+```
+
+For the original demo with an intentionally bad query workload, a simulated
+regression migration and a fix, see the [demo](docs/demo.md):
 
 ```bash
 cd demo
@@ -377,12 +411,17 @@ simulation and baseline-persistence patterns are covered in
 | [docs/cli.md](docs/cli.md) | Every command and option, with examples and exit codes. |
 | [docs/configuration.md](docs/configuration.md) | Complete `planguard.yml` reference, environment variables, query file directives, placeholders and `qid` tags. |
 | [docs/ci-cd.md](docs/ci-cd.md) | GitHub Actions action/workflow, GitLab CI, baseline persistence strategies, reports and exit codes. |
-| [docs/demo.md](docs/demo.md) | End-to-end walkthrough of the demo e-commerce project. |
-| [docs/development.md](docs/development.md) | Local setup, unit and integration tests, PostgreSQL test cluster, linting, project layout. |
+| [docs/demo.md](docs/demo.md) | End-to-end walkthrough of the original demo project. |
+| [demo/ecommerce/README.md](demo/ecommerce/README.md) | Stage 4 e-commerce demo runbook: raw SQL + ORM, migrations, drift, impact, compose, verify and reports. |
+| [docs/orm-support.md](docs/orm-support.md) | Supported/refused ORM extraction patterns, representative-vs-runtime SQL and local validation evidence. |
+| [docs/development.md](docs/development.md) | Local setup, unit and integration tests, PostgreSQL test cluster, linting, project layout, contributor roadmap. |
 | [docs/project-status.md](docs/project-status.md) | Implemented-vs-deferred feature inventory, known limitations, technical debt, and the testing-phase handoff checklist. |
+| [docs/adr/](docs/adr/README.md) | Architecture decision records (local-first/isolation, external safety, conservative ORM, reproducible benchmarks, schema uncertainty). |
+| [docs/research/stage-4-competitive-analysis.md](docs/research/stage-4-competitive-analysis.md) | Evidence-based comparison with PostgreSQL performance/migration tools. |
 | [ROADMAP.md](ROADMAP.md) | Direction: CI providers, workload intelligence, write-cost-aware indexing, deeper causality, database adapters. |
 | [CHANGELOG.md](CHANGELOG.md) | Release history. |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow, coding standards, commit expectations. |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow, good first issues, coding standards, commit expectations. |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Contributor Covenant behaviour expectations. |
 
 ---
 

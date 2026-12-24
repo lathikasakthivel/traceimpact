@@ -1,6 +1,19 @@
 # Roadmap
 
-PlanGuard 0.3.0 delivers the Stage 3 loop for PostgreSQL on top of 0.2.0:
+PlanGuard 0.4.0 delivers Stage 4 on top of 0.3.0: validated conservative ORM
+extraction with runtime evidence, advanced PostgreSQL schema/dependency
+modeling with surfaced uncertainty, reproducible benchmark profiles and
+environment metadata, statistical uncertainty/comparability handling,
+first-run onboarding/diagnostics, a deterministic e-commerce demo with raw SQL
+and SQLAlchemy ORM queries, contributor docs/templates/ADRs and an updated
+competitive analysis.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for good-first-issues and future
+extension points, and [docs/project-status.md](docs/project-status.md) for the
+implemented/deferred inventory and the still-pending final acceptance testing
+and production-readiness sign-off.
+
+PlanGuard 0.3.0 delivered the Stage 3 loop for PostgreSQL on top of 0.2.0:
 capture plans, benchmark in isolation, version baselines, detect and explain
 regressions, advise and test indexes, attribute queries to code (including ORM
 builder reconstruction and C#), profile/replay workload, gate CI, discover
@@ -18,10 +31,26 @@ For what already exists and what is deliberately deferred in 0.3.0, see
 
 ## Near term (stabilisation)
 
-- **Final acceptance testing and hardening** — execute the handoff checklist
+- **Final acceptance testing and hardening** – execute the handoff checklist
   (Docker isolation, HypoPG, GitHub Check/PR publishing, GitLab runner, PyPI
   trusted publishing/release workflow, PostgreSQL 13–16, Python 3.10–3.13),
   fix findings, publish the first stable release.
+- **Contributor roadmap (good first issues)** –
+  - add SQL anti-pattern rules (`sql/patterns.py`) and plan diagnostics
+    (`analysis/diagnostics.py`) with unit tests and docs rows;
+  - extend conservative ORM patterns with fixtures plus refusals, and record
+    runtime evidence where a framework is available;
+  - add advanced DDL fixture coverage in `tests/fixtures/migrations/history/`
+    and `impact/catalog.py` normalization;
+  - improve onboarding error hints and platform-specific docs
+    (`discovery.py`, `docs/cli.md`);
+  - split `cli/commands/core.py` gate/report helpers and share prepared-
+    database lifecycle helpers between benchmarking and verification;
+  - enable `ruff`/`mypy` in CI once the current baseline is clean.
+- **Stage 4 deferred depth** – automatic N+1 loop detection/quantification
+  (the e-commerce demo illustrates N+1 but PlanGuard does not measure loop
+  counts yet); looser SQLAlchemy/Django/EF Core coverage only with explicit
+  refusals preserved; shared/team metadata store; additional CI providers.
 - **Packaging** — the PyPI trusted-publishing workflow (`release.yml`), wheel/
   sdist metadata and clean-install smoke matrix are implemented in 0.3.0 and
   pending a real tag/publish run; signed wheels, container image and

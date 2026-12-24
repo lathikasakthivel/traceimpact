@@ -1,0 +1,60 @@
+# PlanGuard e-commerce demo: healthy/fixed schema (migrations 001-003 applied).
+project: demo-ecommerce-app
+
+database:
+  url: ${PLANGUARD_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
+  adapter: postgres
+  statement_timeout_ms: 120000
+
+metadata:
+  store: sqlite
+  path: .planguard/planguard.db
+
+benchmarks:
+  profile: standard     # quick | standard | thorough (CLI flags win)
+  cache_mode: warm      # warm | cold (session reset only)
+  iterations: 40
+  warmup: 8
+  concurrency: 1
+  queries:
+    - queries.sql
+  migrations_dir: migrations
+  seed_script: seed.py
+  dataset_sizes: []
+
+thresholds:
+  # Tiny queries on a laptop show frequent single-percent jitter; critical
+  # latency severity starts at 2x this value (100%), warnings at 50%.
+  latency_pct: 50
+  buffer_read_pct: 50
+  p_value: 0.05
+  min_effect: 0.3
+  scan_change: critical
+  join_change: warning
+  max_seq_scan_rows: 1000
+  row_estimate_error: 10
+  gate_fail_on: critical
+
+regression:
+  weights:
+    latency: 0.45
+    buffers: 0.25
+    plan: 0.20
+    estimates: 0.10
+
+code:
+  roots: ["."]
+  languages: ["python"]
+  exclude: [".venv", "__pycache__", ".planguard", "reports"]
+
+isolation:
+  mode: scratch        # scratch | docker | none
+  database: postgres
+  keep: false
+
+ci:
+  baseline: main
+  fail_on: critical
+  report: reports/planguard-report.html
+  json_report: reports/planguard-report.json
+  markdown_report: reports/planguard-report.md

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from planguard.errors import ConfigurationError
 
@@ -127,6 +127,30 @@ class BenchmarkConfig(BaseModel):
     # database unless explicitly asked to. Isolated runs (scratch/docker) are
     # always prepared from migrations/seed.
     setup_target: bool = False
+    # Named sampling profile: quick | standard | thorough. When a non-standard
+    # profile is selected its iteration/warmup values are used unless explicit
+    # CLI flags override them.
+    profile: str = "standard"
+    # Cache policy recorded with every run: warm (keep buffers/session warm
+    # after warm-up) or cold (best-effort session reset before warm-up).
+    cache_mode: str = "warm"
+
+    @field_validator("profile")
+    @classmethod
+    def _validate_profile(cls, value: str) -> str:
+        from planguard.benchmark.profiles import PROFILES
+
+        key = str(value or "standard").strip().lower()
+        if key not in PROFILES:
+            raise ValueError(f"unknown benchmark profile '{value}'; use one of: {', '.join(sorted(PROFILES))}")
+        return key
+
+    @field_validator("cache_mode")
+    @classmethod
+    def _validate_cache_mode(cls, value: str) -> str:
+        from planguard.benchmark.profiles import normalize_cache_mode
+
+        return normalize_cache_mode(value)
 
 
 class ThresholdsConfig(BaseModel):
@@ -322,6 +346,11 @@ metadata:
   path: .planguard/planguard.db
 
 benchmarks:
+  # Measurement profile: quick | standard | thorough (explicit CLI flags win).
+  profile: standard
+  # warm keeps buffers/session warm after warm-up; cold performs a best-effort
+  # session reset (DISCARD ALL) before warm-up. Neither flushes OS page cache.
+  cache_mode: warm
   iterations: 20
   warmup: 3
   concurrency: 1

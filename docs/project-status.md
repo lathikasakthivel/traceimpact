@@ -1,7 +1,7 @@
 # Project status
 
-**Version:** `0.3.0` (alpha)
-**State:** Stage 3 implementation and internal validation complete; **final
+**Version:** `0.4.0` (alpha)
+**State:** Stage 4 implementation and internal validation complete; **final
 end-to-end acceptance testing and production-readiness sign-off are pending**.
 
 This document is the honest inventory of what is implemented, what is
@@ -10,17 +10,33 @@ checklist for the final testing phase. Nothing in this repository should be
 read as a production-readiness claim until the handoff checklist at the end
 has been executed and signed off.
 
-0.3.0 adds Stage 3 on top of the 0.2.0 Stage 2 base: live schema
-introspection and drift detection (`planguard drift`, including isolated
-`--replay`), dynamic/conditional migration analysis, SQLAlchemy/Django/EF Core
-ORM SQL reconstruction plus C# extraction, multi-fix composition
-(`planguard impact compose`, repeated `--candidate` on `verify`),
-lock/rewrite-aware and throughput-aware verification with an empirical lock
-probe, GitLab commit-status/MR-note publishing, and packaging/release
-automation (dynamic version, PEP 639 metadata, `python -m planguard`, trusted
-publishing workflow). The earlier 0.1.0 core and 0.2.0 Stage 2 features
-(discovery, impact, verification, PR-aware `check`, GitHub Checks/PR comment)
-remain.
+0.4.0 adds Stage 4 on top of the 0.3.0 Stage 3 base. The 0.1.0 core and 0.2.0
+Stage 2 and 0.3.0 Stage 3 features (discovery, impact, verification, PR-aware
+`check`, GitHub Checks/PR comment, drift/replay, composition, locks/throughput,
+GitLab, models and packaging/release automation) remain.
+
+## Stage 4 (0.4.0) summary
+
+| Area | Delivered | Evidence status |
+|---|---|---|
+| ORM validation | Conservative SQLAlchemy/Django/EF Core extraction extended for common patterns (boolean expressions, `in_`, `select_from`, scalar aggregate wrappers, lookups, projections, joins); untranslatable constructs refused; realistic fixtures under `tests/fixtures/orm/`; `docs/orm-support.md` records supported/refused patterns and limitations | Unit-tested; SQLAlchemy 2.0.38 runtime compile comparison and optional Django 6.0.11 comparison run locally; EF Core 10.0.8 probe observed manually (not a CI dependency). Not full framework support |
+| PostgreSQL schema modeling | Catalog/parser/introspection extended for complex `CREATE/ALTER`, composite/partial/expression/covering indexes, FKs/constraints, generated columns, partitioned tables, views/materialized views, sequences/dependencies; identifier rewrites on renames (predicates/expressions/includes/constraints/generated expressions, skipping literals); catalog `notes` for unsupported/dynamic SQL; confirmed vs. inferred dependency columns + parse status; drift normalization and notes; realistic migration history fixtures under `tests/fixtures/migrations/history/` | Unit-tested (`test_schema_modeling.py`, `test_sql_dependencies.py`, `test_impact.py`, `test_schema_drift.py`); live PostgreSQL 16.11 integration in `test_stage4_postgres.py`. Procedural/dynamic SQL annotated, not expanded; migrations never auto-executed against external targets |
+| Benchmark reproducibility | Named profiles (`quick` 5/1, `standard` 20/3, `thorough` 50/10; CLI > profile > config), `cache_mode` `warm`/`cold` (`DISCARD ALL`, session-cold only), environment metadata per run, noise/CV, sample sufficiency, bootstrap CI, plan-vs-timing separation, environment comparability checks | Unit-tested (`test_reproducibility.py`); local PostgreSQL 16.11 integration for metadata and cache-mode comparability. Shared-buffer/OS-cache coldness not claimed |
+| Onboarding | PostgreSQL URL validation/normalization + password masking, connection failure hints, platform-aware `init` next steps (PowerShell vs POSIX), expanded `doctor` diagnostics; install quick-start path | Unit-tested (`test_onboarding.py`); `doctor`/`init` exercised locally on Windows. First PyPI publish still pending |
+| E-commerce demo | `demo/ecommerce/` with six related tables, FKs/checks, base/regression/fix migrations, deterministic `seed.py`, `queries.sql` (7 queries / 12 measured variants), raw SQL + SQLAlchemy ORM repository with deliberate inefficiencies and N+1 example, healthy/regression configs, optional `setup_demo_db.py`, runbook | Unit-tested static consistency (`test_demo_ecommerce.py`); executed locally in scratch isolation against PostgreSQL 16.11. N+1 loop is illustrative, not automatically quantified |
+| Contributor experience | `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue/PR templates, ADRs under `docs/adr/`, architecture/development docs, contributor roadmap and good-first-issues, competitive analysis update | Documentation review complete |
+| Competitive analysis | Evidence-based comparison in `docs/research/stage-4-competitive-analysis.md` covering pgMustard, pganalyze, PoWA, RegreSQL, QueryDrift, HypoPG and migration/benchmark tooling | Public documentation review only; no head-to-head benchmark or "first/only" claim |
+
+Stage 4 known limitations are listed in the handoff summary and extend the
+existing sections below: ORM reconstruction is representative and limited to
+Python/C#; procedural/dynamic SQL is annotated rather than expanded; cold cache
+is session-only; N+1 loops are not automatically detected; Docker, HypoPG,
+live GitHub/GitLab publishing, GitHub-hosted CI and PyPI trusted publishing
+remain unverified locally and require the deferred acceptance testing phase.
+
+Sections 1–4 below retain the Stage 3 (0.3.0) inventory and deferred checklist
+for historical detail; Stage 4 additions above take precedence where they
+extend those lists.
 
 ---
 
@@ -188,8 +204,8 @@ with documented limitations.
 | Demo project (schema, regression + fix migrations, seed, queries, app, two configs, reports) | Done | Verified locally against PostgreSQL 16.11; includes Stage 2 scan/impact/verify/check walkthrough and Stage 3 compose/drift/composed-verify walkthrough in `docs/demo.md`. |
 | Documentation set (`README.md`, `docs/*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `ROADMAP.md`) | Done | Updated for 0.3.0/Stage 3 (drift, composition, locks/throughput, GitLab, ORM/C#, packaging/release). |
 | Packaging and release automation | Done (not yet run on GitHub/PyPI) | Dynamic version from `planguard.version` (`0.3.0`), PEP 639 license metadata, templates/LICENSE in the wheel, `python -m planguard`, `twine check`-clean sdist/wheel validated locally, clean-venv wheel+sdist install smoke tests pass; `.github/workflows/release.yml` implements tag/version assertion, build/content checks, clean-install matrix (Ubuntu/Windows/macOS × Python 3.10/3.13), PyPI trusted publishing and optional GitHub release. |
-| Unit test suite | Done | 497 tests passing (unit, no database required) in the latest local run. |
-| Integration test suites (`tests/integration/test_postgres.py`, `test_stage2_postgres.py`, `test_stage3_postgres.py`) | Done | Stage 3 suite: 4 passed against local PostgreSQL 16.11. Stage 1/2 integration suites pass with 1 environment-dependent skip (HypoPG unavailable). |
+| Unit test suite | Done | 497 tests passing at Stage 3; Stage 4 adds `test_schema_modeling.py`, `test_reproducibility.py`, `test_orm_validation.py`, `test_onboarding.py`, `test_demo_ecommerce.py` (see Stage 4 handoff for the final count). |
+| Integration test suites (`tests/integration/test_postgres.py`, `test_stage2_postgres.py`, `test_stage3_postgres.py`, `test_stage4_postgres.py`) | Done | Stage 3 suite: 4 passed against local PostgreSQL 16.11; Stage 4 suite: 2 passed locally (advanced schema introspection/drift and benchmark environment/cache metadata). Stage 1/2 integration suites pass with 1 environment-dependent skip (HypoPG unavailable). |
 
 ---
 

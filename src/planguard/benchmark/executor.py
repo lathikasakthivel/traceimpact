@@ -27,6 +27,14 @@ class ExecutorOptions:
     capture_buffers: bool = True
     trim_outliers: bool = True
     timeout_ms: int = 120_000
+    profile: str = "standard"
+    cache_mode: str = "warm"
+
+
+_CACHE_NOTES = {
+    "warm": "warm cache: warm-up iterations ran on a persistent connection; shared buffers are retained.",
+    "cold": "session-cold approximation: DISCARD ALL ran before warm-up; shared buffers and OS page cache were not flushed.",
+}
 
 
 def bind_sql(query: Query, params: dict[str, Any]) -> str:
@@ -57,6 +65,9 @@ def benchmark_query(
     psycopg_sql = bind_sql(query, params)
     bound = _bound_params(params)
 
+    cache_mode = str(opts.cache_mode or "warm").strip().lower()
+    if cache_mode == "session_cold":
+        cache_mode = "cold"
     metrics = QueryMetrics(
         query_id=query.id,
         query_fingerprint=query.fingerprint,
@@ -67,6 +78,13 @@ def benchmark_query(
         iterations=opts.iterations,
         warmup=opts.warmup,
         concurrency=opts.concurrency,
+        metadata={
+            "profile": opts.profile,
+            "cache_mode": cache_mode,
+            "cache_note": _CACHE_NOTES.get(cache_mode, ""),
+            "trim_outliers": bool(opts.trim_outliers),
+            "measured_iterations": max(opts.iterations, 1),
+        },
     )
 
     # ---- plan capture ------------------------------------------------------
@@ -102,6 +120,13 @@ def benchmark_query(
             if "syntax error" in str(exc).lower() or "does not exist" in str(exc).lower():
                 metrics.error = str(exc)
                 return metrics
+
+    # ---- cache policy ------------------------------------------------------
+    if cache_mode == "cold":
+        try:
+            adapter.execute("DISCARD ALL")
+        except Exception as exc:  # best-effort: record rather than fail the run
+            metrics.metadata["cache_reset_error"] = str(exc)
 
     # ---- warmup ------------------------------------------------------------
     try:
@@ -147,6 +172,7 @@ def benchmark_query(
     metrics.stats = latency_stats(used)
     metrics.metadata["trimmed_samples"] = len(used)
     metrics.metadata["raw_samples"] = len(raw_latencies)
+    metrics.metadata["outliers_removed"] = len(raw_latencies) - len(used)
     if rows_last is not None:
         metrics.rows_returned = rows_last
 

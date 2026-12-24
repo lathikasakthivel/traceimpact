@@ -106,5 +106,10 @@ def baseline_from_metrics(metrics: QueryMetrics, run: BenchmarkRun, *, label: Op
             "warmup": metrics.warmup,
             "query_name": metrics.query_name,
             "run_id": run.id,
+            "profile": (run.metadata.get("benchmark_policy") or {}).get("profile")
+            if isinstance(run.metadata, dict)
+            else None,
+            "cache_mode": metrics.metadata.get("cache_mode"),
+            "environment": run.metadata.get("environment") if isinstance(run.metadata, dict) else None,
         },
     )

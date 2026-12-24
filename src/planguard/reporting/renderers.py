@@ -7,6 +7,7 @@ from typing import Optional
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -147,6 +148,14 @@ def render_terminal(report: AnalysisReport, *, console: Optional[Console] = None
                 f.confidence,
             )
         console.print(table)
+        if comp.environment_comparable is False:
+            console.print(
+                "[yellow]Environment differs from baseline:[/yellow] timing deltas may not be comparable."
+            )
+            for difference in comp.environment_differences:
+                console.print(f"  - {escape(difference)}")
+        for note in comp.notes:
+            console.print(f"[dim]note: {escape(note)}[/dim]")
 
         for f in comp.findings:
             if f.classification in {"regression", "improvement"} and f.diagnosis is not None:

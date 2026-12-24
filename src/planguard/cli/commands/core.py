@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import platform
 from pathlib import Path
 from typing import Optional
 
@@ -27,7 +29,14 @@ from planguard.cli.helpers import (
     resolve_queries,
 )
 from planguard.config import Config, load_config
-from planguard.discovery import discover_project, generate_config_yaml, mask_dsn, write_discovered_queries
+from planguard.discovery import (
+    connection_failure_hint,
+    discover_project,
+    generate_config_yaml,
+    mask_dsn,
+    validate_database_url,
+    write_discovered_queries,
+)
 from planguard.errors import ConfigurationError, PlanGuardError, StorageError
 from planguard.git_utils import is_git_repo
 from planguard.reporting.renderers import write_report
@@ -66,6 +75,8 @@ def init_cmd(directory, database_url, force, example, extract_queries, check_db)
             f"{config_file} already exists.",
             hint="Use --force to overwrite it.",
         )
+    if database_url:
+        database_url = validate_database_url(database_url, source="--database-url")
     discovery = discover_project(
         root,
         check_db=check_db,
@@ -119,13 +130,19 @@ def init_cmd(directory, database_url, force, example, extract_queries, check_db)
         console.print("  database: [yellow]not discovered[/yellow] — set PLANGUARD_DATABASE_URL or edit planguard.yml")
     for warning in discovery.warnings:
         console.print(f"  [yellow]warning:[/yellow] {escape(warning)}")
+    if os.name == "nt":
+        env_example = '$env:PLANGUARD_DATABASE_URL = "postgresql://user:pass@localhost:5432/mydb"'
+    else:
+        env_example = "export PLANGUARD_DATABASE_URL=postgresql://user:pass@localhost:5432/mydb"
     console.print(
-        "\nNext steps:\n"
-        "  1. Set your database URL:  export PLANGUARD_DATABASE_URL=postgresql://user:pass@localhost:5432/mydb\n"
-        "  2. Review queries:         planguard scan --write-queries queries/discovered.sql (or add queries under queries/)\n"
-        "  3. Capture a baseline:     planguard benchmark --label main\n"
-        "  4. Analyse plans:          planguard analyze\n"
-        "  5. Check for regressions:  planguard check --baseline main"
+        "\nNext steps (local-first; no account or cloud required):\n"
+        f"  1. Set your database URL:  {env_example}\n"
+        "     (or put PLANGUARD_DATABASE_URL=... in a .env file and keep secrets out of git)\n"
+        "  2. Verify setup:           planguard doctor\n"
+        "  3. Review discovered SQL:  planguard scan --write-queries queries/discovered.sql\n"
+        "  4. Capture a baseline:     planguard benchmark --label main\n"
+        "  5. Analyse plans:          planguard analyze\n"
+        "  6. Check for regressions:  planguard check --baseline main"
     )
 
 
@@ -165,6 +182,8 @@ def _index_report(config: Config, run, queries, db_override, *, use_hypopg: bool
 @click.option("--iterations", type=int, default=None, help="Measured iterations per query.")
 @click.option("--warmup", type=int, default=None, help="Warmup iterations per query.")
 @click.option("--concurrency", type=int, default=None, help="Concurrent benchmark workers.")
+@click.option("--profile", type=click.Choice(["quick", "standard", "thorough"]), default=None, help="Benchmark sampling profile.")
+@click.option("--cache-mode", type=click.Choice(["warm", "cold"]), default=None, help="Cache policy recorded for the run.")
 @click.option("--dataset-sizes", multiple=True, type=int, help="Dataset sizes to benchmark.")
 @click.option("--no-isolation", is_flag=True, help="Run against the configured database (skip scratch/docker).")
 @click.option("--index/--no-index", default=False, help="Also produce index recommendations.")
@@ -179,6 +198,8 @@ def analyze_cmd(
     iterations,
     warmup,
     concurrency,
+    profile,
+    cache_mode,
     dataset_sizes,
     no_isolation,
     index,
@@ -190,7 +211,14 @@ def analyze_cmd(
     """Capture execution plans, measure queries and diagnose performance issues."""
     config = load_config(config_path)
     query_list = resolve_queries(config, queries or None)
-    options = make_executor_options(config, iterations=iterations, warmup=warmup, concurrency=concurrency)
+    options = make_executor_options(
+        config,
+        iterations=iterations,
+        warmup=warmup,
+        concurrency=concurrency,
+        profile=profile,
+        cache_mode=cache_mode,
+    )
     runs = run_benchmark(
         config,
         query_list,
@@ -231,6 +259,8 @@ def analyze_cmd(
 @click.option("--iterations", type=int, default=None)
 @click.option("--warmup", type=int, default=None)
 @click.option("--concurrency", type=int, default=None)
+@click.option("--profile", type=click.Choice(["quick", "standard", "thorough"]), default=None, help="Benchmark sampling profile.")
+@click.option("--cache-mode", type=click.Choice(["warm", "cold"]), default=None, help="Cache policy recorded for the run.")
 @click.option("--dataset-sizes", multiple=True, type=int)
 @click.option("--no-isolation", is_flag=True)
 @click.option("--no-save", is_flag=True, help="Do not save the run or baselines.")
@@ -245,6 +275,8 @@ def benchmark_cmd(
     iterations,
     warmup,
     concurrency,
+    profile,
+    cache_mode,
     dataset_sizes,
     no_isolation,
     no_save,
@@ -255,7 +287,14 @@ def benchmark_cmd(
     """Benchmark queries and (by default) store baselines."""
     config = load_config(config_path)
     query_list = resolve_queries(config, queries or None)
-    options = make_executor_options(config, iterations=iterations, warmup=warmup, concurrency=concurrency)
+    options = make_executor_options(
+        config,
+        iterations=iterations,
+        warmup=warmup,
+        concurrency=concurrency,
+        profile=profile,
+        cache_mode=cache_mode,
+    )
     runs = run_benchmark(
         config,
         query_list,
@@ -326,6 +365,8 @@ def _perform_comparison(
     dataset_sizes: tuple[int, ...],
     no_isolation: bool,
     store,
+    profile: Optional[str] = None,
+    cache_mode: Optional[str] = None,
 ) -> tuple[list[tuple[object, object]], Optional[str]]:
     """Run (or load) a benchmark and compare it with baselines.
 
@@ -344,7 +385,14 @@ def _perform_comparison(
         runs = [run]
     else:
         query_list = resolve_queries(config, queries or None)
-        options = make_executor_options(config, iterations=iterations, warmup=warmup, concurrency=concurrency)
+        options = make_executor_options(
+            config,
+            iterations=iterations,
+            warmup=warmup,
+            concurrency=concurrency,
+            profile=profile,
+            cache_mode=cache_mode,
+        )
         runs = run_benchmark(
             config,
             query_list,
@@ -379,6 +427,8 @@ def _perform_comparison(
 @click.option("--iterations", type=int, default=None)
 @click.option("--warmup", type=int, default=None)
 @click.option("--concurrency", type=int, default=None)
+@click.option("--profile", type=click.Choice(["quick", "standard", "thorough"]), default=None, help="Benchmark sampling profile.")
+@click.option("--cache-mode", type=click.Choice(["warm", "cold"]), default=None, help="Cache policy recorded for the run.")
 @click.option("--dataset-sizes", multiple=True, type=int)
 @click.option("--no-isolation", is_flag=True)
 @click.option("--fail-on", type=click.Choice(["none", "warning", "critical"]), default="none", show_default=True)
@@ -394,6 +444,8 @@ def compare_cmd(
     iterations,
     warmup,
     concurrency,
+    profile,
+    cache_mode,
     dataset_sizes,
     no_isolation,
     fail_on,
@@ -416,6 +468,8 @@ def compare_cmd(
             dataset_sizes=dataset_sizes,
             no_isolation=no_isolation,
             store=store,
+            profile=profile,
+            cache_mode=cache_mode,
         )
         failing = None
         for i, (run, comparison) in enumerate(pairs):
@@ -639,7 +693,13 @@ def doctor_cmd(config_path, db_override) -> None:
 
     def add(name: str, ok: Optional[bool], detail: str) -> None:
         status = "[green]OK[/green]" if ok else ("[yellow]WARN[/yellow]" if ok is None else "[red]FAIL[/red]")
-        table.add_row(name, status, detail)
+        table.add_row(name, status, escape(detail))
+
+    add(
+        "Platform",
+        True,
+        f"planguard {__version__} on Python {platform.python_version()} ({platform.system()} {platform.release()})",
+    )
 
     try:
         config = load_config(config_path)
@@ -647,12 +707,34 @@ def doctor_cmd(config_path, db_override) -> None:
         add("Configuration", False, str(exc).splitlines()[0])
         console.print(table)
         raise
-    add("Configuration", True, config.source_path or "defaults (no planguard.yml found)")
+    add("Configuration", True, f"{config.source_path or 'defaults (no planguard.yml found)'} (project: {config.project})")
+    add(
+        "Benchmark policy",
+        True,
+        f"profile={config.benchmarks.profile}, cache_mode={config.benchmarks.cache_mode}, "
+        f"iterations={config.benchmarks.iterations}, warmup={config.benchmarks.warmup}, "
+        f"concurrency={config.benchmarks.concurrency}, isolation={config.isolation.mode}",
+    )
 
-    dsn = config.database_url(db_override)
-    if not dsn:
-        add("Database URL", False, "not configured (set database.url, --db or PLANGUARD_DATABASE_URL)")
+    if db_override:
+        dsn = db_override
+        dsn_source = "--db"
+        try:
+            validate_database_url(dsn, source="--db")
+        except PlanGuardError as exc:
+            add("Database URL", False, f"{exc.message} {exc.hint or ''}".strip())
+            dsn = None
     else:
+        dsn = config.database_url()
+        if config.database.url:
+            dsn_source = config.source_path or "planguard.yml"
+        elif os.environ.get("PLANGUARD_DATABASE_URL") or os.environ.get("DATABASE_URL"):
+            dsn_source = "environment (PLANGUARD_DATABASE_URL/DATABASE_URL)"
+        else:
+            dsn_source = "none"
+    if dsn is None and not db_override:
+        add("Database URL", False, "not configured (set database.url, --db or PLANGUARD_DATABASE_URL)")
+    elif dsn:
         masked = _mask_dsn(dsn)
         try:
             adapter = create_adapter(
@@ -662,31 +744,56 @@ def doctor_cmd(config_path, db_override) -> None:
                 statement_timeout_ms=config.database.statement_timeout_ms,
             )
             adapter.connect()
-            add("Database connection", True, f"{masked} · server {adapter.server_version()}")
-            add("pg_stat_statements", adapter.has_extension("pg_stat_statements"), "workload profile/replay available" if adapter.has_extension("pg_stat_statements") else "optional: CREATE EXTENSION pg_stat_statements")
-            add("HypoPG", adapter.has_extension("hypopg"), "hypothetical index verification available" if adapter.has_extension("hypopg") else "optional: CREATE EXTENSION hypopg")
+            add("Database connection", True, f"{masked} (source: {dsn_source}) - server {adapter.server_version()}")
+            has_pgss = adapter.has_extension("pg_stat_statements")
+            add("pg_stat_statements", has_pgss, "workload profile/replay available" if has_pgss else "optional: CREATE EXTENSION pg_stat_statements")
+            has_hypopg = adapter.has_extension("hypopg")
+            add("HypoPG", has_hypopg, "hypothetical index verification available" if has_hypopg else "optional: CREATE EXTENSION hypopg")
             adapter.close()
         except PlanGuardError as exc:
-            add("Database connection", False, str(exc).splitlines()[0])
+            message = str(exc)
+            add("Database connection", False, f"{masked} (source: {dsn_source}): {message.splitlines()[0]}")
+            add("Connection hint", None, connection_failure_hint(message))
+        except Exception as exc:  # pragma: no cover - defensive
+            add("Database connection", False, f"{masked} (source: {dsn_source}): {exc}")
+            add("Connection hint", None, connection_failure_hint(str(exc)))
 
-    add("Docker", docker_available(), "available for isolation.mode=docker" if docker_available() else "not running (use isolation.mode=scratch or none)")
-    add("Git repository", is_git_repo(config.project_root), "commit metadata will be recorded" if is_git_repo(config.project_root) else "not a git repo (commit metadata unavailable)")
+    docker_ok = docker_available()
+    add("Docker", docker_ok, "available for isolation.mode=docker" if docker_ok else "not running (use isolation.mode=scratch or none)")
+    git_ok = is_git_repo(config.project_root)
+    add("Git repository", git_ok, "commit metadata will be recorded" if git_ok else "not a git repo (commit metadata unavailable)")
 
     try:
         with open_store(config) as store:
             stats = store.stats()
-        add("Metadata store", True, f"{config.metadata.path} · {stats['baselines']} baselines, {stats['runs']} runs")
+        add("Metadata store", True, f"{config.metadata.path} - {stats['baselines']} baselines, {stats['runs']} runs")
     except PlanGuardError as exc:
         add("Metadata store", False, str(exc).splitlines()[0])
 
     try:
         patterns = list(config.benchmarks.queries)
         files = resolve_query_globs(patterns, base_dir=config.project_root) if patterns else []
-        add("Query files", bool(files) if files else None, f"{len(files)} file(s) matched" if files else "no query files matched benchmarks.queries")
+        add("Query files", True if files else None, f"{len(files)} file(s) matched" if files else "no query files matched benchmarks.queries")
     except Exception as exc:
         add("Query files", False, str(exc))
 
+    try:
+        migrations_dir = config.benchmarks.migrations_dir
+        if migrations_dir:
+            from planguard.benchmark.seeding import migration_files
+
+            count = len(migration_files(config))
+            add("Migrations", True if count else None, f"{count} file(s) in {migrations_dir}" if count else f"no SQL files found in {migrations_dir}")
+        else:
+            add("Migrations", None, "not configured (optional: set benchmarks.migrations_dir for drift/impact)")
+    except Exception as exc:
+        add("Migrations", None, f"could not inspect migrations: {exc}")
+
+    seed_parts = [part for part in (config.benchmarks.seed_script, config.benchmarks.seed_sql) if part]
+    add("Seed data", True if seed_parts else None, ", ".join(seed_parts) if seed_parts else "not configured (optional: benchmarks.seed_script or seed_sql)")
+
     console.print(table)
+    console.print("Reminder: PlanGuard is local-first; it uses no hosted account, dashboard or telemetry.")
 
 
 def _mask_dsn(dsn: str) -> str:

@@ -60,6 +60,20 @@ class RegressionFinding(BaseModel):
     buffer_read_change_pct: Optional[float] = None
     p_value: Optional[float] = None
     effect_size: Optional[float] = None
+    sample_size_before: int = 0
+    sample_size_after: int = 0
+    cv_before_pct: Optional[float] = None
+    cv_after_pct: Optional[float] = None
+    latency_change_ci_low_pct: Optional[float] = None
+    latency_change_ci_high_pct: Optional[float] = None
+    high_variability: bool = False
+    insufficient_samples: bool = False
+    statistically_significant: bool = False
+    statistical_status: str = "not_assessed"  # significant | not_significant | insufficient_samples | not_assessed
+    plan_regression: bool = False
+    timing_regression: bool = False
+    regression_kind: str = "none"  # none | plan | timing | plan_and_timing | error
+    notes: list[str] = Field(default_factory=list)
     plan_changed: bool = False
     plan_diff: Optional[PlanDiff] = None
     diagnosis: Optional[Diagnosis] = None
@@ -80,6 +94,9 @@ class ComparisonReport(BaseModel):
     summary: str = ""
     verdict: str = "pass"  # pass | warn | fail
     counts: dict[str, int] = Field(default_factory=dict)
+    environment_comparable: Optional[bool] = None
+    environment_differences: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
 
     def regressions(self) -> list[RegressionFinding]:
         return [f for f in self.findings if f.classification == "regression"]

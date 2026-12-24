@@ -87,13 +87,41 @@ def make_executor_options(
     warmup: Optional[int] = None,
     concurrency: Optional[int] = None,
     capture_plan: bool = True,
+    profile: Optional[str] = None,
+    cache_mode: Optional[str] = None,
 ) -> ExecutorOptions:
+    """Build executor options, applying a benchmark profile when relevant.
+
+    Precedence: explicit CLI values > profile values > config values. The
+    ``standard`` profile keeps configured iterations/warm-up values unless the
+    profile was requested explicitly, so advanced configs are not silently
+    overwritten.
+    """
+    from planguard.benchmark.profiles import get_profile, normalize_cache_mode
+
+    chosen_profile = profile or config.benchmarks.profile or "standard"
+    resolved_profile = get_profile(chosen_profile)
+    resolved_iterations = iterations
+    resolved_warmup = warmup
+    if resolved_profile.name != "standard" or profile is not None:
+        if resolved_iterations is None:
+            resolved_iterations = resolved_profile.iterations
+        if resolved_warmup is None:
+            resolved_warmup = resolved_profile.warmup
+    if resolved_iterations is None:
+        resolved_iterations = config.benchmarks.iterations
+    if resolved_warmup is None:
+        resolved_warmup = config.benchmarks.warmup
+    resolved_cache = normalize_cache_mode(cache_mode if cache_mode is not None else config.benchmarks.cache_mode)
     return ExecutorOptions(
-        iterations=iterations if iterations is not None else config.benchmarks.iterations,
-        warmup=warmup if warmup is not None else config.benchmarks.warmup,
+        iterations=resolved_iterations,
+        warmup=resolved_warmup,
         concurrency=concurrency if concurrency is not None else config.benchmarks.concurrency,
         capture_plan=capture_plan,
+        trim_outliers=resolved_profile.trim_outliers,
         timeout_ms=config.benchmarks.timeout_ms,
+        profile=resolved_profile.name,
+        cache_mode=resolved_cache,
     )
 
 

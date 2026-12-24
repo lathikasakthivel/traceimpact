@@ -120,7 +120,27 @@ def _normalized_catalog(catalog: SchemaCatalog) -> SchemaCatalog:
     for index in clone.indexes.values():
         index.where = _normalize_predicate(index.where)
         index.using = (index.using or "btree").lower()
+        index.include = [c.lower() for c in index.include]
+        index.expressions = [_normalize_predicate(expr) or "" for expr in index.expressions]
+        index.columns = [c.lower() for c in index.columns]
+    for table in clone.tables.values():
+        if table.partition_by:
+            table.partition_by = " ".join(str(table.partition_by).lower().split()).replace(" (", "(")
+        if table.partition_bound:
+            table.partition_bound = _normalize_predicate(table.partition_bound)
+        table.inherits = sorted(i.lower() for i in table.inherits)
     return clone
+
+
+def _partition_summary(details: dict[str, Any], prefix: str) -> Optional[str]:
+    parts = []
+    if details.get(f"{prefix}partition_by"):
+        parts.append(f"PARTITION BY {details.get(f'{prefix}partition_by')}")
+    if details.get(f"{prefix}partition_of"):
+        parts.append(f"PARTITION OF {details.get(f'{prefix}partition_of')}")
+    if details.get(f"{prefix}partition_bound"):
+        parts.append(str(details.get(f"{prefix}partition_bound")))
+    return " ".join(parts) or None
 
 
 def catalog_version(catalog: SchemaCatalog) -> str:
@@ -255,6 +275,80 @@ def _drift_item(delta: Any) -> Optional[SchemaDriftItem]:
             risk="medium",
             reason=f"Index '{index}' on '{table}' has a different definition in the target schema.",
         )
+    if op == "column_generated_changed":
+        return SchemaDriftItem(
+            operation="column_generated_changed",
+            direction="different",
+            table=table,
+            column=column,
+            expected=details.get("from"),
+            actual=details.get("to"),
+            risk="medium",
+            reason=(
+                f"Generated expression for '{table}.{column}' differs: expected "
+                f"{details.get('from')!r}, found {details.get('to')!r}."
+            ),
+        )
+    if op == "table_partition_changed":
+        return SchemaDriftItem(
+            operation="table_partition_changed",
+            direction="different",
+            table=table,
+            expected=_partition_summary(details, "previous_"),
+            actual=_partition_summary(details, ""),
+            risk="medium",
+            reason=f"Partitioning of table '{table}' differs between migrations and the target schema.",
+        )
+    if op == "table_inheritance_changed":
+        return SchemaDriftItem(
+            operation="table_inheritance_changed",
+            direction="different",
+            table=table,
+            expected=", ".join(details.get("from") or []) or None,
+            actual=", ".join(details.get("to") or []) or None,
+            risk="low",
+            reason=f"Table '{table}' inheritance parents differ between migrations and the target schema.",
+        )
+    object_messages = {
+        "view": "View",
+        "materialized_view": "Materialized view",
+        "sequence": "Sequence",
+        "type": "Type",
+    }
+    for kind, label in object_messages.items():
+        if op == f"{kind}_dropped":
+            return SchemaDriftItem(
+                operation=op,
+                direction="missing_in_live",
+                table=table,
+                risk="medium" if kind in {"view", "materialized_view"} else "low",
+                reason=f"{label} '{table}' is defined by migrations but missing in the target schema.",
+            )
+        if op == f"{kind}_added":
+            return SchemaDriftItem(
+                operation=op,
+                direction="extra_in_live",
+                table=table,
+                actual=str(details.get("definition") or details.get("sql") or "") or None,
+                risk="low",
+                reason=f"{label} '{table}' exists in the target schema but is not defined by the migrations.",
+            )
+        if op == f"{kind}_changed":
+            if isinstance(details.get("from"), dict):
+                expected = json.dumps(details.get("from"), sort_keys=True)
+                actual = json.dumps(details.get("to"), sort_keys=True)
+            else:
+                expected = str(details.get("from") or "") or None
+                actual = str(details.get("to") or "") or None
+            return SchemaDriftItem(
+                operation=op,
+                direction="different",
+                table=table,
+                expected=expected,
+                actual=actual,
+                risk="low" if kind in {"sequence", "type"} else "medium",
+                reason=f"{label} '{table}' has a different definition in the target schema.",
+            )
     if op in {"constraint_dropped", "constraint_added"}:
         direction = "missing_in_live" if op == "constraint_dropped" else "extra_in_live"
         if direction == "extra_in_live" and (constraint or "").lower() not in _KNOWN_CONSTRAINT_KINDS:
@@ -416,6 +510,14 @@ def detect_schema_drift(
             adapter.close()
         notes.append("Compared migrations with the live target database (read-only catalog queries).")
 
+    for catalog_note in expected_catalog.notes:
+        note = f"migration modeling note: {catalog_note}"
+        if note not in notes:
+            notes.append(note)
+    for catalog_note in live_catalog.notes:
+        note = f"live catalog note: {catalog_note}"
+        if note not in notes:
+            notes.append(note)
     items = compare_catalogs(expected_catalog, live_catalog)
     counts: dict[str, int] = {
         "items": len(items),

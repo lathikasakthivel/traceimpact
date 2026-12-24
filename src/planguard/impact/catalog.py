@@ -13,13 +13,14 @@ and the existing statement splitter rather than re-implementing SQL parsing.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from planguard.impact.dynamic import analyze_dynamic_sql
 from planguard.sql.dependencies import SchemaChange, parse_schema_changes
-from planguard.sql.parser import split_sql_statements
+from planguard.sql.parser import quiet_sqlglot, split_sql_statements
 
 
 @dataclass
@@ -35,8 +36,21 @@ class ParsedChange:
     notes: list[str] = field(default_factory=list)
 
 
+def _replace_identifier(sql: str, old: str, new: str) -> str:
+    """Rename an identifier in a SQL fragment, skipping string literals."""
+    if not sql or not old:
+        return sql
+    pattern = re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(old)}(?![A-Za-z0-9_$])", re.IGNORECASE)
+    parts = re.split(r"('(?:[^']|'')*')", sql)
+    for index in range(0, len(parts), 2):
+        parts[index] = pattern.sub(new, parts[index])
+    return "".join(parts)
+
+
 @dataclass
 class IndexDef:
+    """A modeled PostgreSQL index, including advanced/key-term metadata."""
+
     name: str
     table: str
     columns: list[str] = field(default_factory=list)
@@ -44,6 +58,11 @@ class IndexDef:
     using: str = "btree"
     where: Optional[str] = None
     raw: str = ""
+    include: list[str] = field(default_factory=list)
+    expressions: list[str] = field(default_factory=list)
+    terms: list[dict[str, Any]] = field(default_factory=list)
+    concurrently: bool = False
+    storage_parameters: dict[str, str] = field(default_factory=dict)
 
     def create_sql(self) -> str:
         """Return executable SQL that (re)creates this index."""
@@ -51,18 +70,71 @@ class IndexDef:
         if raw and "create" in raw.lower():
             return raw if raw.endswith(";") else raw + ";"
         unique = "UNIQUE " if self.unique else ""
-        columns = ", ".join(self.columns) if self.columns else "id"
+        if self.terms:
+            key_parts = []
+            for term in self.terms:
+                part = str(term.get("expression") or term.get("column") or "")
+                if term.get("desc"):
+                    part += " DESC"
+                if term.get("opclass"):
+                    part += f" {term['opclass']}"
+                key_parts.append(part)
+            columns = ", ".join(key_parts) if key_parts else "id"
+        elif self.columns:
+            columns = ", ".join(self.columns)
+        elif self.expressions:
+            columns = ", ".join(self.expressions)
+        else:
+            columns = "id"
         using = f" USING {self.using}" if self.using and self.using != "btree" else ""
+        include = f" INCLUDE ({', '.join(self.include)})" if self.include else ""
         where = f" WHERE {self.where}" if self.where else ""
-        return f"CREATE {unique}INDEX IF NOT EXISTS {self.name} ON {self.table}{using} ({columns}){where};"
+        return f"CREATE {unique}INDEX IF NOT EXISTS {self.name} ON {self.table}{using} ({columns}){include}{where};"
 
 
 @dataclass
 class TableDef:
+    """A modeled table (or partitioned-table root/partition)."""
+
     name: str
     columns: dict[str, str] = field(default_factory=dict)
     constraints: set[str] = field(default_factory=set)
     indexes: set[str] = field(default_factory=set)
+    column_details: dict[str, dict[str, Any]] = field(default_factory=dict)
+    constraint_details: list[dict[str, Any]] = field(default_factory=list)
+    partition_by: Optional[str] = None
+    partition_of: Optional[str] = None
+    partition_bound: Optional[str] = None
+    inherits: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ViewDef:
+    name: str
+    definition: str = ""
+    materialized: bool = False
+    depends_on: list[str] = field(default_factory=list)
+    raw: str = ""
+
+
+@dataclass
+class SequenceDef:
+    name: str
+    start: Optional[str] = None
+    increment: Optional[str] = None
+    minvalue: Optional[str] = None
+    maxvalue: Optional[str] = None
+    cycle: bool = False
+    raw: str = ""
+
+
+@dataclass
+class TypeDef:
+    name: str
+    kind: str = "other"
+    values: list[str] = field(default_factory=list)
+    definition: str = ""
+    raw: str = ""
 
 
 @dataclass
@@ -79,49 +151,127 @@ class CatalogDelta:
 
 
 class SchemaCatalog:
-    """Tables, columns, indexes and constraints reconstructed from migrations."""
+    """Tables, columns, indexes, constraints and objects reconstructed from migrations."""
 
     def __init__(self) -> None:
         self.tables: dict[str, TableDef] = {}
         self.indexes: dict[str, IndexDef] = {}
+        self.views: dict[str, ViewDef] = {}
+        self.materialized_views: dict[str, ViewDef] = {}
+        self.sequences: dict[str, SequenceDef] = {}
+        self.types: dict[str, TypeDef] = {}
+        # Modeling uncertainty notes (dynamic SQL, CTAS, unparsed statements).
+        self.notes: list[str] = []
 
     # -- construction ------------------------------------------------------
     def apply(self, change: SchemaChange) -> None:
         op = change.operation
         table = change.table.lower() if change.table else None
+        details = change.details or {}
         if op == "create_table" and table:
             existing = self.tables.setdefault(table, TableDef(name=table))
-            types = change.details.get("column_types") or {}
+            types = details.get("column_types") or {}
+            column_details = details.get("column_details") or {}
             for col in change.columns:
                 existing.columns[col] = str(types.get(col, existing.columns.get(col, "")))
+                if col in column_details:
+                    existing.column_details[col] = dict(column_details[col])
             existing.constraints |= {c for c in change.constraints if c}
+            for cdetail in details.get("constraint_details") or []:
+                if cdetail not in existing.constraint_details:
+                    existing.constraint_details.append(dict(cdetail))
+            if details.get("partition_by"):
+                existing.partition_by = str(details["partition_by"])
+            if details.get("partition_of"):
+                existing.partition_of = str(details["partition_of"]).lower()
+            if details.get("partition_bound"):
+                existing.partition_bound = str(details["partition_bound"])
+            if details.get("inherits"):
+                existing.inherits = [str(item).lower() for item in details["inherits"]]
+            as_select = details.get("as_select")
+            if as_select and not change.columns:
+                self.notes.append(
+                    f"Table '{table}' is created with CREATE TABLE AS SELECT; columns are inferred from the query."
+                )
         elif op == "alter_table" and table:
             target = self.tables.setdefault(table, TableDef(name=table))
-            details = change.details or {}
             for col in details.get("added_columns") or []:
                 target.columns[col] = str((details.get("added_column_types") or {}).get(col, ""))
+            added_details = details.get("added_column_details") or {}
+            for col, cdetail in added_details.items():
+                target.column_details[col] = dict(cdetail)
             for col in details.get("dropped_columns") or []:
                 target.columns.pop(col, None)
+                target.column_details.pop(col, None)
                 self._drop_column_from_indexes(table, col)
+                target.constraint_details = [
+                    c for c in target.constraint_details if col not in (c.get("columns") or [])
+                ]
             for col, dtype in (details.get("type_changes") or {}).items():
                 if col in target.columns or not target.columns:
                     target.columns[col] = str(dtype)
+                    target.column_details.setdefault(col, {})["type"] = str(dtype)
+            # Per-column ALTER COLUMN actions (nullability, defaults, generated).
+            for col, actions in (details.get("column_changes") or {}).items():
+                cdetail = target.column_details.setdefault(col, {})
+                for action in actions:
+                    kind = action.get("action")
+                    if kind == "set_not_null":
+                        cdetail["not_null"] = True
+                        target.constraints.add("not_null")
+                    elif kind == "drop_not_null":
+                        cdetail["not_null"] = False
+                        if not any(
+                            bool((info or {}).get("not_null")) for info in target.column_details.values()
+                        ):
+                            target.constraints.discard("not_null")
+                    elif kind == "set_default":
+                        cdetail["default"] = action.get("default")
+                    elif kind == "drop_default":
+                        cdetail["default"] = None
+                    elif kind == "add_generated":
+                        cdetail["generated"] = action.get("expression")
+                    elif kind == "type_changed":
+                        cdetail["type"] = action.get("to")
             # Generic alter_table changes without structured details: add/keep columns.
             for col in change.columns:
                 if col not in (details.get("dropped_columns") or []):
                     target.columns.setdefault(col, "")
+            for cdetail in details.get("constraint_details") or []:
+                if cdetail not in target.constraint_details:
+                    target.constraint_details.append(dict(cdetail))
         elif op == "add_constraint" and table:
             target = self.tables.setdefault(table, TableDef(name=table))
             target.constraints |= {c for c in change.constraints if c}
+            if details and details.get("kind"):
+                entry = {k: v for k, v in details.items() if k != "added_constraints"}
+                if entry not in target.constraint_details:
+                    target.constraint_details.append(entry)
         elif op == "drop_constraint" and table:
             target = self.tables.get(table)
             if target is not None:
-                target.constraints -= {c for c in change.constraints if c}
+                labels = {c for c in change.constraints if c}
+                target.constraints -= labels
+                target.constraint_details = [
+                    c
+                    for c in target.constraint_details
+                    if (c.get("name") not in labels and c.get("kind") not in labels)
+                ]
+        elif op == "rename_constraint" and table:
+            target = self.tables.get(table)
+            old = str(details.get("from") or next(iter(change.constraints), "")).lower()
+            new = str(details.get("to") or "").lower()
+            if target is not None and old and new:
+                target.constraints.discard(old)
+                target.constraints.add(new)
+                for cdetail in target.constraint_details:
+                    if cdetail.get("name") == old:
+                        cdetail["name"] = new
         elif op == "create_index":
             name = change.index.lower() if change.index else None
             if not name:
                 return
-            columns = list(change.details.get("index_columns_ordered") or sorted(change.columns))
+            columns = list(details.get("index_columns_ordered") or sorted(change.columns))
             raw = change.raw.strip()
             if raw and not raw.rstrip().endswith(";"):
                 raw += ";"
@@ -129,10 +279,17 @@ class SchemaCatalog:
                 name=name,
                 table=table or "",
                 columns=[c.lower() for c in columns],
-                unique=bool(change.details.get("unique")),
-                using=str(change.details.get("using") or "btree").lower(),
-                where=change.details.get("where"),
+                unique=bool(details.get("unique")),
+                using=str(details.get("using") or "btree").lower(),
+                where=details.get("where"),
                 raw=raw,
+                include=[str(c).lower() for c in (details.get("include_columns") or [])],
+                expressions=[str(e) for e in (details.get("index_expressions") or [])],
+                terms=list(details.get("index_terms") or []),
+                concurrently=bool(details.get("concurrently")),
+                storage_parameters={
+                    str(k): str(v) for k, v in (details.get("storage_parameters") or {}).items()
+                },
             )
             self.indexes[name] = index_def
             if table:
@@ -147,6 +304,64 @@ class SchemaCatalog:
             else:
                 for table_def in self.tables.values():
                     table_def.indexes.discard(name)
+        elif op == "rename_index":
+            old = str(details.get("from") or change.index or "").lower()
+            new = str(details.get("to") or "").lower()
+            if old and new and old in self.indexes:
+                index_def = self.indexes.pop(old)
+                index_def.name = new
+                index_def.raw = ""
+                self.indexes[new] = index_def
+                if index_def.table in self.tables:
+                    table_def = self.tables[index_def.table]
+                    table_def.indexes.discard(old)
+                    table_def.indexes.add(new)
+        elif op == "create_view" or op == "create_materialized_view":
+            name = table
+            if not name:
+                return
+            view = ViewDef(
+                name=name,
+                definition=str(details.get("definition") or ""),
+                materialized=op == "create_materialized_view",
+                depends_on=[str(t).lower() for t in (details.get("depends_on") or [])],
+                raw=(change.raw or "").strip(),
+            )
+            store = self.materialized_views if view.materialized else self.views
+            if details.get("replace") or name not in store:
+                store[name] = view
+        elif op == "drop_view":
+            if table:
+                self.views.pop(table, None)
+        elif op == "drop_materialized_view":
+            if table:
+                self.materialized_views.pop(table, None)
+        elif op == "create_sequence":
+            if table:
+                self.sequences[table] = SequenceDef(
+                    name=table,
+                    start=_opt_str(details.get("start")),
+                    increment=_opt_str(details.get("increment")),
+                    minvalue=_opt_str(details.get("minvalue")),
+                    maxvalue=_opt_str(details.get("maxvalue")),
+                    cycle=bool(details.get("cycle")),
+                    raw=(change.raw or "").strip(),
+                )
+        elif op == "drop_sequence":
+            if table:
+                self.sequences.pop(table, None)
+        elif op == "create_type":
+            if table:
+                self.types[table] = TypeDef(
+                    name=table,
+                    kind=str(details.get("kind") or "other"),
+                    values=[str(v) for v in (details.get("values") or [])],
+                    definition=str(details.get("definition") or ""),
+                    raw=(change.raw or "").strip(),
+                )
+        elif op == "drop_type":
+            if table:
+                self.types.pop(table, None)
         elif op == "drop_table" and table:
             removed = self.tables.pop(table, None)
             if removed is not None:
@@ -154,16 +369,36 @@ class SchemaCatalog:
                     self.indexes.pop(index_name, None)
         elif op == "rename_column" and table:
             old = next(iter(change.columns), None)
-            new = (change.details or {}).get("to")
+            new = (details.get("to") or "").lower()
             if old and new:
                 target = self.tables.setdefault(table, TableDef(name=table))
                 if old in target.columns:
                     target.columns[new] = target.columns.pop(old)
                 else:
                     target.columns.setdefault(new, "")
+                if old in target.column_details:
+                    old_detail = target.column_details.pop(old)
+                    if old_detail.get("generated"):
+                        old_detail["generated"] = _replace_identifier(
+                            str(old_detail["generated"]), old, new
+                        )
+                    target.column_details[new] = old_detail
+                for col, cdetail in target.column_details.items():
+                    if col != new and cdetail.get("generated"):
+                        cdetail["generated"] = _replace_identifier(
+                            str(cdetail["generated"]), old, new
+                        )
+                for cdetail in target.constraint_details:
+                    cols = cdetail.get("columns") or []
+                    if old in cols:
+                        cdetail["columns"] = [new if c == old else c for c in cols]
+                    if cdetail.get("definition"):
+                        cdetail["definition"] = _replace_identifier(
+                            str(cdetail["definition"]), old, new
+                        )
                 self._rename_column_in_indexes(table, old, new)
         elif op == "rename_table" and table:
-            new = (change.details or {}).get("to")
+            new = (details.get("to") or "").lower()
             if new:
                 target = self.tables.pop(table, None)
                 if target is not None:
@@ -184,13 +419,51 @@ class SchemaCatalog:
             index_def = self.indexes.get(name)
             if index_def and column in index_def.columns:
                 index_def.columns = [c for c in index_def.columns if c != column]
+                if index_def.terms:
+                    index_def.terms = [
+                        t
+                        for t in index_def.terms
+                        if not (t.get("kind") == "column" and t.get("column") == column)
+                    ]
                 index_def.raw = ""
 
     def _rename_column_in_indexes(self, table: str, old: str, new: str) -> None:
         for name in list(self.tables.get(table, TableDef(table)).indexes):
             index_def = self.indexes.get(name)
-            if index_def and old in index_def.columns:
+            if index_def is None:
+                continue
+            changed = False
+            if old in index_def.columns:
                 index_def.columns = [new if c == old else c for c in index_def.columns]
+                changed = True
+            for term in index_def.terms:
+                if term.get("kind") == "column" and term.get("column") == old:
+                    term["column"] = new
+                    term["expression"] = new
+                    changed = True
+                elif term.get("expression"):
+                    updated = _replace_identifier(str(term["expression"]), old, new)
+                    if updated != term["expression"]:
+                        term["expression"] = updated
+                        if term.get("kind") == "expression" and term.get("column") == old:
+                            term["column"] = new
+                        changed = True
+            if index_def.expressions:
+                updated_expressions = [
+                    _replace_identifier(str(expr), old, new) for expr in index_def.expressions
+                ]
+                if updated_expressions != index_def.expressions:
+                    index_def.expressions = updated_expressions
+                    changed = True
+            if old in index_def.include:
+                index_def.include = [new if c == old else c for c in index_def.include]
+                changed = True
+            if index_def.where:
+                updated_where = _replace_identifier(index_def.where, old, new)
+                if updated_where != index_def.where:
+                    index_def.where = updated_where
+                    changed = True
+            if changed:
                 index_def.raw = ""
 
     # -- queries -----------------------------------------------------------
@@ -208,6 +481,12 @@ class SchemaCatalog:
                     "columns": dict(sorted(table.columns.items())),
                     "constraints": sorted(table.constraints),
                     "indexes": sorted(table.indexes),
+                    "column_details": dict(sorted(table.column_details.items())),
+                    "constraint_details": list(table.constraint_details),
+                    "partition_by": table.partition_by,
+                    "partition_of": table.partition_of,
+                    "partition_bound": table.partition_bound,
+                    "inherits": list(table.inherits),
                 }
                 for name, table in sorted(self.tables.items())
             },
@@ -218,10 +497,51 @@ class SchemaCatalog:
                     "unique": idx.unique,
                     "using": idx.using,
                     "where": idx.where,
+                    "include": list(idx.include),
+                    "expressions": list(idx.expressions),
+                    "storage_parameters": dict(sorted(idx.storage_parameters.items())),
                 }
                 for name, idx in sorted(self.indexes.items())
             },
+            "views": {
+                name: {
+                    "definition": view.definition,
+                    "depends_on": list(view.depends_on),
+                }
+                for name, view in sorted(self.views.items())
+            },
+            "materialized_views": {
+                name: {
+                    "definition": view.definition,
+                    "depends_on": list(view.depends_on),
+                }
+                for name, view in sorted(self.materialized_views.items())
+            },
+            "sequences": {
+                name: {
+                    "start": seq.start,
+                    "increment": seq.increment,
+                    "minvalue": seq.minvalue,
+                    "maxvalue": seq.maxvalue,
+                    "cycle": seq.cycle,
+                }
+                for name, seq in sorted(self.sequences.items())
+            },
+            "types": {
+                name: {
+                    "kind": type_def.kind,
+                    "values": list(type_def.values),
+                }
+                for name, type_def in sorted(self.types.items())
+            },
+            "notes": list(self.notes),
         }
+
+
+def _opt_str(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    return str(value)
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +570,8 @@ def _statement_parse(
     seen: set[tuple] = set()
     source_excerpt = " ".join(sql_text.split())[:500]
     try:
-        static_changes = parse_schema_changes(sql_text)
+        with quiet_sqlglot():
+            static_changes = parse_schema_changes(sql_text)
     except Exception:
         static_changes = []
     for change in static_changes:
@@ -273,7 +594,8 @@ def _statement_parse(
     extraction = analyze_dynamic_sql(sql_text)
     for item in extraction.statements:
         try:
-            inner_changes = parse_schema_changes(item.sql)
+            with quiet_sqlglot():
+                inner_changes = parse_schema_changes(item.sql)
         except Exception:
             inner_changes = []
         if not inner_changes:
@@ -345,11 +667,25 @@ def parse_migration_text(sql_text: str, file: str = "") -> list[ParsedChange]:
 
 
 def build_catalog(sources: Iterable[tuple[str, str]]) -> SchemaCatalog:
-    """Build a catalog from ordered ``(relative_path, sql_text)`` pairs."""
+    """Build a catalog from ordered ``(relative_path, sql_text)`` pairs.
+
+    Unresolved dynamic SQL and statements the static parser could not model
+    are recorded in ``catalog.notes`` so callers can distinguish a confirmed
+    empty catalog from an incomplete/uncertain one.
+    """
     catalog = SchemaCatalog()
-    for _file, sql_text in sources:
-        for parsed in parse_migration_text(sql_text):
-            catalog.apply(parsed.change)
+    for file_name, sql_text in sources:
+        parsed, notes = parse_migration_text_with_notes(sql_text, file=file_name)
+        for note in notes:
+            entry = f"{file_name}: {note}" if file_name else note
+            if entry not in catalog.notes:
+                catalog.notes.append(entry)
+        for item in parsed:
+            catalog.apply(item.change)
+            for note in item.notes:
+                entry = f"{file_name}: {note}" if file_name else note
+                if entry not in catalog.notes:
+                    catalog.notes.append(entry)
     return catalog
 
 
@@ -383,6 +719,38 @@ def migration_sources_from_paths(files: Iterable[Path], root: Optional[Path] = N
 # ---------------------------------------------------------------------------
 # Catalog diff
 # ---------------------------------------------------------------------------
+
+
+def _normalize_expression(value: Optional[str]) -> str:
+    """Loose normalization for structural expression/definition comparison."""
+    import re
+
+    text = str(value or "").strip().lower()
+    text = text.rstrip(";").strip()
+    text = re.sub(r"::[a-z][a-z0-9_ ]*(?:\([^)]*\))?(?:\[\])?", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    # PostgreSQL deparses expressions with extra parentheses and spacing
+    # (``(price * (qty)::numeric)`` vs ``price * qty``). Structural comparison
+    # only needs equivalence of the referenced tokens, so drop parentheses.
+    text = re.sub(r"[()]", "", text)
+    text = re.sub(r"\s*,\s*", ",", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _normalize_partition_bound(value: Optional[str]) -> str:
+    """Normalize partition bounds so PostgreSQL's deparsed timestamps compare equal."""
+    import re
+
+    text = _normalize_expression(value)
+    text = re.sub(r"^for values\s+", "", text)
+    # Collapse timestamp literals to their date part when present.
+    text = re.sub(
+        r"'(\d{4}-\d{2}-\d{2})[ t]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}(?::?\d{2})?)?'",
+        r"'\1'",
+        text,
+    )
+    return text
 
 
 def diff_catalogs(previous: SchemaCatalog, current: SchemaCatalog) -> list[CatalogDelta]:
@@ -428,13 +796,82 @@ def diff_catalogs(previous: SchemaCatalog, current: SchemaCatalog) -> list[Catal
                         details={"from": old_type, "to": new_type},
                     )
                 )
+            old_detail = old.column_details.get(column) or {}
+            new_detail = new.column_details.get(column) or {}
+            old_generated = old_detail.get("generated")
+            new_generated = new_detail.get("generated")
+            if (old_detail or new_detail) and _normalize_expression(old_generated) != _normalize_expression(new_generated):
+                deltas.append(
+                    CatalogDelta(
+                        "column_generated_changed",
+                        table=table,
+                        columns=[column],
+                        details={
+                            "from": old_generated,
+                            "to": new_generated,
+                        },
+                    )
+                )
         for constraint in sorted(old.constraints - new.constraints):
             deltas.append(CatalogDelta("constraint_dropped", table=table, constraints=[constraint]))
         for constraint in sorted(new.constraints - old.constraints):
             deltas.append(CatalogDelta("constraint_added", table=table, constraints=[constraint]))
 
+        # Partitioning / inheritance metadata (only reported when either side models it).
+        old_partition = (
+            _normalize_expression(old.partition_by).replace(" ", ""),
+            (old.partition_of or "").lower(),
+            _normalize_partition_bound(old.partition_bound),
+        )
+        new_partition = (
+            _normalize_expression(new.partition_by).replace(" ", ""),
+            (new.partition_of or "").lower(),
+            _normalize_partition_bound(new.partition_bound),
+        )
+        if old_partition != new_partition and (
+            any(old_partition) or any(new_partition)
+        ):
+            deltas.append(
+                CatalogDelta(
+                    "table_partition_changed",
+                    table=table,
+                    details={
+                        "previous_partition_by": old.partition_by,
+                        "previous_partition_of": old.partition_of,
+                        "previous_partition_bound": old.partition_bound,
+                        "partition_by": new.partition_by,
+                        "partition_of": new.partition_of,
+                        "partition_bound": new.partition_bound,
+                    },
+                )
+            )
+        old_inherits = sorted(i.lower() for i in old.inherits)
+        new_inherits = sorted(i.lower() for i in new.inherits)
+        if old_inherits != new_inherits:
+            deltas.append(
+                CatalogDelta(
+                    "table_inheritance_changed",
+                    table=table,
+                    details={"from": old_inherits, "to": new_inherits},
+                )
+            )
+
     old_indexes = previous.indexes
     new_indexes = current.indexes
+
+    def _index_details(idx: IndexDef, *, include_sql: bool = False) -> dict[str, Any]:
+        details: dict[str, Any] = {
+            "unique": idx.unique,
+            "using": idx.using,
+            "where": idx.where,
+            "include": list(idx.include),
+            "expressions": list(idx.expressions),
+            "storage_parameters": dict(sorted(idx.storage_parameters.items())),
+        }
+        if include_sql:
+            details["sql"] = idx.create_sql()
+        return details
+
     for name in sorted(set(old_indexes) - set(new_indexes)):
         idx = old_indexes[name]
         deltas.append(
@@ -443,7 +880,7 @@ def diff_catalogs(previous: SchemaCatalog, current: SchemaCatalog) -> list[Catal
                 table=idx.table or None,
                 index=name,
                 columns=list(idx.columns),
-                details={"unique": idx.unique, "using": idx.using, "where": idx.where},
+                details=_index_details(idx),
                 previous_sql=idx.create_sql(),
             )
         )
@@ -455,19 +892,38 @@ def diff_catalogs(previous: SchemaCatalog, current: SchemaCatalog) -> list[Catal
                 table=idx.table or None,
                 index=name,
                 columns=list(idx.columns),
-                details={"unique": idx.unique, "using": idx.using, "where": idx.where, "sql": idx.create_sql()},
+                details=_index_details(idx, include_sql=True),
             )
         )
     for name in sorted(set(old_indexes) & set(new_indexes)):
         old_idx = old_indexes[name]
         new_idx = new_indexes[name]
+        expressions_changed = [
+            _normalize_expression(e) for e in old_idx.expressions
+        ] != [_normalize_expression(e) for e in new_idx.expressions]
         if (
             old_idx.table != new_idx.table
             or [c.lower() for c in old_idx.columns] != [c.lower() for c in new_idx.columns]
             or old_idx.unique != new_idx.unique
             or old_idx.using != new_idx.using
-            or (old_idx.where or "") != (new_idx.where or "")
+            or _normalize_expression(old_idx.where) != _normalize_expression(new_idx.where)
+            or [c.lower() for c in old_idx.include] != [c.lower() for c in new_idx.include]
+            or expressions_changed
+            or old_idx.storage_parameters != new_idx.storage_parameters
         ):
+            # Include-predicate comparison gets a normalized pass to avoid false
+            # positives from PostgreSQL's predicate deparsing.
+            if (
+                old_idx.table == new_idx.table
+                and [c.lower() for c in old_idx.columns] == [c.lower() for c in new_idx.columns]
+                and old_idx.unique == new_idx.unique
+                and old_idx.using == new_idx.using
+                and _normalize_expression(old_idx.where) == _normalize_expression(new_idx.where)
+                and [c.lower() for c in old_idx.include] == [c.lower() for c in new_idx.include]
+                and not expressions_changed
+                and old_idx.storage_parameters == new_idx.storage_parameters
+            ):
+                continue
             deltas.append(
                 CatalogDelta(
                     "index_changed",
@@ -479,8 +935,98 @@ def diff_catalogs(previous: SchemaCatalog, current: SchemaCatalog) -> list[Catal
                         "previous_table": old_idx.table,
                         "previous_sql": old_idx.create_sql(),
                         "sql": new_idx.create_sql(),
+                        "previous_where": old_idx.where,
+                        "where": new_idx.where,
+                        "previous_include": list(old_idx.include),
+                        "include": list(new_idx.include),
+                        "previous_expressions": list(old_idx.expressions),
+                        "expressions": list(new_idx.expressions),
                     },
                     previous_sql=old_idx.create_sql(),
+                )
+            )
+
+    # ---- views / materialized views --------------------------------------
+    for kind, old_views, new_views in (
+        ("view", previous.views, current.views),
+        ("materialized_view", previous.materialized_views, current.materialized_views),
+    ):
+        for name in sorted(set(old_views) - set(new_views)):
+            deltas.append(CatalogDelta(f"{kind}_dropped", table=name))
+        for name in sorted(set(new_views) - set(old_views)):
+            deltas.append(
+                CatalogDelta(
+                    f"{kind}_added",
+                    table=name,
+                    details={"definition": new_views[name].definition},
+                )
+            )
+        for name in sorted(set(old_views) & set(new_views)):
+            if _normalize_expression(old_views[name].definition) != _normalize_expression(new_views[name].definition):
+                deltas.append(
+                    CatalogDelta(
+                        f"{kind}_changed",
+                        table=name,
+                        details={
+                            "from": old_views[name].definition,
+                            "to": new_views[name].definition,
+                        },
+                    )
+                )
+
+    # ---- sequences --------------------------------------------------------
+    for name in sorted(set(previous.sequences) - set(current.sequences)):
+        deltas.append(CatalogDelta("sequence_dropped", table=name))
+    for name in sorted(set(current.sequences) - set(previous.sequences)):
+        seq = current.sequences[name]
+        deltas.append(
+            CatalogDelta(
+                "sequence_added",
+                table=name,
+                details={"start": seq.start, "increment": seq.increment, "cycle": seq.cycle},
+            )
+        )
+    for name in sorted(set(previous.sequences) & set(current.sequences)):
+        old_seq = previous.sequences[name]
+        new_seq = current.sequences[name]
+        old_sig = (old_seq.start, old_seq.increment, old_seq.cycle)
+        new_sig = (new_seq.start, new_seq.increment, new_seq.cycle)
+        if old_sig != new_sig:
+            deltas.append(
+                CatalogDelta(
+                    "sequence_changed",
+                    table=name,
+                    details={
+                        "from": {"start": old_seq.start, "increment": old_seq.increment, "cycle": old_seq.cycle},
+                        "to": {"start": new_seq.start, "increment": new_seq.increment, "cycle": new_seq.cycle},
+                    },
+                )
+            )
+
+    # ---- types / enums ----------------------------------------------------
+    for name in sorted(set(previous.types) - set(current.types)):
+        deltas.append(CatalogDelta("type_dropped", table=name))
+    for name in sorted(set(current.types) - set(previous.types)):
+        type_def = current.types[name]
+        deltas.append(
+            CatalogDelta(
+                "type_added",
+                table=name,
+                details={"kind": type_def.kind, "values": list(type_def.values)},
+            )
+        )
+    for name in sorted(set(previous.types) & set(current.types)):
+        old_type = previous.types[name]
+        new_type = current.types[name]
+        if old_type.kind != new_type.kind or old_type.values != new_type.values:
+            deltas.append(
+                CatalogDelta(
+                    "type_changed",
+                    table=name,
+                    details={
+                        "from": {"kind": old_type.kind, "values": list(old_type.values)},
+                        "to": {"kind": new_type.kind, "values": list(new_type.values)},
+                    },
                 )
             )
     return deltas
@@ -491,7 +1037,10 @@ __all__ = [
     "IndexDef",
     "ParsedChange",
     "SchemaCatalog",
+    "SequenceDef",
     "TableDef",
+    "TypeDef",
+    "ViewDef",
     "build_catalog",
     "diff_catalogs",
     "migration_sources_from_paths",

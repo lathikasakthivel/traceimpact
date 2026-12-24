@@ -1,0 +1,87 @@
+name: Bug report
+description: Report incorrect behaviour, a crash, or unsafe handling in PlanGuard.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please redact credentials, DSNs, tokens and
+        sensitive SQL or data before posting.
+
+        For security issues (for example writes to a non-isolated database or
+        credential leakage), report privately to the maintainers instead of
+        opening a public issue with exploit details.
+  - type: input
+    id: version
+    attributes:
+      label: PlanGuard version
+      description: Output of `planguard --version`.
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: "3.13.1"
+    validations:
+      required: true
+  - type: input
+    id: postgres
+    attributes:
+      label: PostgreSQL version
+      placeholder: "16.11"
+    validations:
+      required: true
+  - type: input
+    id: isolation
+    attributes:
+      label: Isolation mode
+      placeholder: "scratch / docker / none"
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and configuration
+      description: The command you ran and the relevant `planguard.yml` section (redacted).
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include exit code, error message and, where useful, JSON output or report excerpts.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Output of `planguard doctor` and query directives. Redact secrets.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I redacted credentials, tokens and sensitive data.
+          required: true

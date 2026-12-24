@@ -27,6 +27,8 @@ from planguard.analysis.plan_diff import (
     is_worsening_scan_change,
 )
 from planguard.analysis.statistics import (
+    bootstrap_change_ci,
+    coefficient_of_variation_pct,
     cohens_d,
     mann_whitney_u,
     pct_change,
@@ -39,6 +41,8 @@ from planguard.models.plan import PlanIR
 from planguard.models.regression import ComparisonReport, RegressionFinding
 
 _SEVERITY_ORDER = {"none": 0, "info": 1, "warning": 2, "critical": 3}
+# Coefficient of variation above which latency samples are flagged as noisy.
+_HIGH_VARIABILITY_CV_PCT = 25.0
 
 
 def _max_severity(a: str, b: str) -> str:
@@ -115,6 +119,8 @@ def compare_query(
         query_id=current.query_id,
         query_fingerprint=current.query_fingerprint or before.query_fingerprint,
         query_name=current.query_name or before.query_name,
+        sample_size_before=before.stats.count,
+        sample_size_after=current.stats.count,
     )
 
     if current.error is not None:
@@ -140,6 +146,36 @@ def compare_query(
     latency_change = pct_change(before_p95, after_p95)
     latency_change_finite = math.isfinite(latency_change)
     finding.latency_change_pct = round(latency_change, 2) if latency_change_finite else None
+
+    # ---- sample quality / uncertainty -------------------------------------
+    before_samples = len(before.latencies)
+    after_samples = len(current.latencies_ms)
+    if before_samples >= 2:
+        cv_before = coefficient_of_variation_pct(before.latencies)
+        finding.cv_before_pct = round(cv_before, 2)
+    else:
+        cv_before = None
+    if after_samples >= 2:
+        cv_after = coefficient_of_variation_pct(current.latencies_ms)
+        finding.cv_after_pct = round(cv_after, 2)
+    else:
+        cv_after = None
+    if cv_before is not None and cv_after is not None and max(cv_before, cv_after) >= _HIGH_VARIABILITY_CV_PCT:
+        finding.high_variability = True
+        finding.notes.append(
+            f"high latency variability (CV before={cv_before:.1f}%, after={cv_after:.1f}%); "
+            "treat timing changes with caution"
+        )
+    if min(before.stats.count, current.stats.count) < t.min_iterations_for_stats:
+        finding.insufficient_samples = True
+        finding.notes.append(
+            f"insufficient samples for statistical significance "
+            f"(before={before.stats.count}, after={current.stats.count}; need >= {t.min_iterations_for_stats} each)"
+        )
+    if before_samples >= 2 and after_samples >= 2:
+        ci_low, ci_high = bootstrap_change_ci(before.latencies, current.latencies_ms)
+        finding.latency_change_ci_low_pct = round(ci_low, 2)
+        finding.latency_change_ci_high_pct = round(ci_high, 2)
 
     # ---- execution time ---------------------------------------------------
     before_exec = before.execution_time_ms
@@ -194,6 +230,11 @@ def compare_query(
         significant = p_value < t.p_value and abs(effect) >= t.min_effect
     finding.p_value = round(p_value, 6) if p_value is not None else None
     finding.effect_size = round(effect, 3) if effect is not None else None
+    finding.statistically_significant = bool(significant)
+    if p_value is None:
+        finding.statistical_status = "insufficient_samples" if finding.insufficient_samples else "not_assessed"
+    else:
+        finding.statistical_status = "significant" if significant else "not_significant"
 
     # ---- score components -------------------------------------------------
     latency_pct = latency_change if latency_change_finite else (100.0 if after_p95 > before_p95 else 0.0)
@@ -285,6 +326,14 @@ def compare_query(
     else:
         finding.confidence = "low"
 
+    if finding.high_variability:
+        # Noisy measurements cannot support high confidence even when the
+        # point estimate clears the threshold.
+        if finding.confidence == "high":
+            finding.confidence = "medium"
+        elif finding.confidence == "medium":
+            finding.confidence = "low"
+
     # ---- classification ---------------------------------------------------
     worsening_signal = (
         (latency_pct >= t.latency_pct)
@@ -317,6 +366,29 @@ def compare_query(
         # Preserve informational threshold severities (e.g. scan_change: info)
         # while never reporting a regression-level severity on a non-regression.
         finding.severity = severity if severity == "info" else "none"
+
+    # ---- plan vs timing separation ----------------------------------------
+    finding.plan_regression = bool(worsening_scans) or (
+        plan_diff is not None
+        and bool(plan_diff.join_strategy_changes)
+        and t.join_change != "none"
+    )
+    finding.timing_regression = (
+        latency_pct >= t.latency_pct
+        or buffer_component >= 0.5
+        or estimate_component >= 0.5
+    )
+    if finding.classification == "regression":
+        if finding.plan_regression and finding.timing_regression:
+            finding.regression_kind = "plan_and_timing"
+        elif finding.plan_regression:
+            finding.regression_kind = "plan"
+        elif finding.timing_regression:
+            finding.regression_kind = "timing"
+        else:
+            finding.regression_kind = "none"
+    elif finding.classification == "error":
+        finding.regression_kind = "error"
 
     # ---- reasons ----------------------------------------------------------
     reasons: list[str] = []
@@ -351,6 +423,16 @@ def compare_query(
             f"statistical test p={p_value:.4f}, Cohen's d={effect:.2f} "
             f"({'significant' if significant else 'not significant'})"
         )
+    if (
+        finding.latency_change_ci_low_pct is not None
+        and finding.latency_change_ci_high_pct is not None
+        and (finding.classification in {"regression", "improvement"} or abs(latency_pct) >= 5.0)
+    ):
+        reasons.append(
+            f"bootstrap 95% CI for median change: {finding.latency_change_ci_low_pct:+.1f}% "
+            f"to {finding.latency_change_ci_high_pct:+.1f}%"
+        )
+    reasons.extend(finding.notes)
     finding.reasons = reasons
 
     # ---- diagnosis --------------------------------------------------------
@@ -364,6 +446,56 @@ def compare_query(
         p_value=p_value,
     )
     return finding
+
+
+def _environment_comparability(baselines: dict[str, Baseline], run) -> tuple[Optional[bool], list[str], list[str]]:
+    """Compare captured environment metadata between baseline and current run."""
+    differences: list[str] = []
+    notes: list[str] = []
+    baseline_env: Optional[dict] = None
+    baseline_obj = next(iter(baselines.values()), None)
+    if baseline_obj is not None and isinstance(baseline_obj.metadata, dict):
+        candidate = baseline_obj.metadata.get("environment")
+        if isinstance(candidate, dict):
+            baseline_env = candidate
+    current_env = (run.metadata or {}).get("environment") if isinstance(run.metadata, dict) else None
+    if not isinstance(current_env, dict):
+        current_env = None
+    if baseline_env is None or current_env is None:
+        notes.append(
+            "Environment metadata is unavailable for the baseline or current run; "
+            "timing comparability could not be verified."
+        )
+        return None, differences, notes
+
+    def _compare(label: str, before, after) -> None:
+        if before is None or after is None:
+            return
+        if str(before) != str(after):
+            differences.append(f"{label}: baseline={before} current={after}")
+
+    _compare("platform.system", (baseline_env.get("platform") or {}).get("system"), (current_env.get("platform") or {}).get("system"))
+    _compare("platform.release", (baseline_env.get("platform") or {}).get("release"), (current_env.get("platform") or {}).get("release"))
+    _compare("platform.machine", (baseline_env.get("platform") or {}).get("machine"), (current_env.get("platform") or {}).get("machine"))
+    _compare("python_version", baseline_env.get("python_version"), current_env.get("python_version"))
+    _compare("postgres_version", baseline_env.get("postgres_version"), current_env.get("postgres_version"))
+    _compare("profile", baseline_env.get("profile"), current_env.get("profile"))
+    _compare("cache_mode", baseline_env.get("cache_mode"), current_env.get("cache_mode"))
+    if run.dataset_size is not None or baseline_obj.dataset_size is not None:
+        _compare("dataset_size", baseline_obj.dataset_size, run.dataset_size)
+    _compare("concurrency", baseline_obj.concurrency, run.concurrency)
+    baseline_settings = baseline_env.get("settings") or {}
+    current_settings = current_env.get("settings") or {}
+    if isinstance(baseline_settings, dict) and isinstance(current_settings, dict):
+        for key in sorted(set(baseline_settings) | set(current_settings)):
+            _compare(f"settings.{key}", baseline_settings.get(key), current_settings.get(key))
+    if differences:
+        notes.append(
+            "Environment differs from the baseline; timing deltas may reflect environment changes "
+            "rather than query or schema changes."
+        )
+        return False, differences, notes
+    return True, differences, notes
 
 
 def compare_run(
@@ -437,6 +569,21 @@ def compare_run(
         git_branch=run.git_branch,
         findings=findings,
     )
+    comparable, differences, env_notes = _environment_comparability(baselines, run)
+    report.environment_comparable = comparable
+    report.environment_differences = differences
+    report.notes.extend(env_notes)
+    insufficient = [f for f in findings if f.insufficient_samples]
+    if insufficient:
+        report.notes.append(
+            f"{len(insufficient)} comparison(s) used fewer samples than thresholds.min_iterations_for_stats; "
+            "statistical significance was not assessed for those queries."
+        )
+    noisy = [f for f in findings if f.high_variability]
+    if noisy:
+        report.notes.append(
+            f"{len(noisy)} comparison(s) showed high latency variability (CV >= {_HIGH_VARIABILITY_CV_PCT:.0f}%)."
+        )
     counts: dict[str, int] = {
         "total": len(findings),
         "regressions": 0,
