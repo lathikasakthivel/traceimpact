@@ -39,4 +39,6 @@ would silently drift across framework versions.
   path.
 - Loader queries from eager loading (`select_related`, `Include`,
   `selectinload`) are not synthesized.
-- PlanGuard does not automatically quantify N+1 loops in 0.4.0.
+- PlanGuard does not automatically quantify N+1 loops in 0.4.0 (superseded
+  for Python applications by opt-in runtime capture in 0.5.0; see
+  [0006](0006-runtime-capture-and-analysis.md)).

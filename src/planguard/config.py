@@ -210,6 +210,28 @@ class IsolationConfig(BaseModel):
     startup_timeout_s: int = 60
 
 
+class RuntimeConfig(BaseModel):
+    """Runtime capture/analysis defaults (all optional; see docs/configuration)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    service: str = "app"
+    environment: str = "local"
+    # Request-level sampling probability (1.0 = capture every request).
+    sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Bounds for a single capture (events and request scopes).
+    max_events: int = Field(default=10_000, ge=1)
+    max_requests: int = Field(default=1_000, ge=1)
+    # Opt-in application source location capture (off by default for overhead
+    # and to avoid storing paths unless explicitly enabled).
+    capture_source: bool = False
+    # N+1 classification thresholds.
+    min_repetitions: int = Field(default=5, ge=2)
+    min_distinct_bindings: int = Field(default=2, ge=2)
+    # Minimum observed requests on both sides for timing comparisons.
+    min_requests_for_comparison: int = Field(default=3, ge=1)
+
+
 class CiConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -242,6 +264,7 @@ class Config(BaseModel):
     code: CodeConfig = Field(default_factory=CodeConfig)
     isolation: IsolationConfig = Field(default_factory=IsolationConfig)
     ci: CiConfig = Field(default_factory=CiConfig)
+    runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
 
     # Not part of the serialised config; records where it was loaded from.
     source_path: Optional[str] = Field(default=None, exclude=True)
@@ -402,4 +425,22 @@ ci:
   publish_check: true
   publish_comment: true
   changed_queries_only: true
+
+runtime:
+  # Labels attached to captures created with RuntimeRecorder(recorder_from_config).
+  service: app
+  environment: local
+  # Request-level sampling probability (1.0 = capture all observed requests).
+  sample_rate: 1.0
+  # Bounded capture limits per capture (events total / request scopes).
+  max_events: 10000
+  max_requests: 1000
+  # Opt-in source location capture (file/line already captured in Python
+  # exception traces by the host application). Off by default.
+  capture_source: false
+  # N+1 classification thresholds (per request).
+  min_repetitions: 5
+  min_distinct_bindings: 2
+  # Minimum observed requests on both sides for runtime compare timing deltas.
+  min_requests_for_comparison: 3
 """

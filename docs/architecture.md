@@ -64,7 +64,8 @@ src/planguard/
 │   ├── report.py             # AnalysisReport
 │   ├── impact.py             # ImpactRecord, FixCandidate, VerificationResult, CompositionResult,
 │   │                         #   LockRisk, LockProbeResult, SchemaDriftReport, trade-offs
-│   └── workload.py           # WorkloadEntry, WorkloadProfile, WorkloadReplayResult
+├── workload.py           # WorkloadEntry, WorkloadProfile, WorkloadReplayResult
+│   └── runtime.py            # RuntimeCapture, RuntimeRequest, QueryEvent, RuntimeAnalysis, comparison models
 ├── sql/
 │   ├── parser.py             # splitting, directives, placeholders, normalisation, fingerprints
 │   ├── patterns.py           # SQL anti-pattern analysis (sqlglot AST)
@@ -118,6 +119,12 @@ src/planguard/
 │   ├── github.py             # GitHub Checks API + idempotent PR comment
 │   ├── gitlab.py             # GitLab commit status + idempotent MR note
 │   └── summary.py            # Markdown/terminal check summaries
+├── runtime/                  # opt-in application runtime observation
+│   ├── recorder.py           # RuntimeRecorder, request scopes, privacy-safe normalisation, keyed bindings
+│   ├── analyzer.py           # endpoint/query/request analysis, N+1 classification and quantification
+│   ├── compare.py            # before/after capture comparison verdicts and evidence
+│   ├── capture.py            # capture JSON I/O and stored:LABEL resolution
+│   └── integrations.py       # SQLAlchemy events, DB-API proxy, Django execute_wrapper, WSGI/ASGI middleware
 ├── reporting/
 │   ├── renderers.py          # terminal, Markdown, HTML, JSON renderers
 │   └── templates/            # report.html, report.md (Jinja2)
@@ -125,7 +132,7 @@ src/planguard/
 │   ├── main.py               # Click group, domain error → exit code mapping
 │   ├── helpers.py            # shared CLI helpers
 │   └── commands/             # core, baseline, index, workload, code, serve,
-│                             #   scan, check, impact, drift, verify
+│                             #   scan, check, impact, drift, verify, runtime
 └── api/
     └── app.py                # optional FastAPI application
 ```
@@ -235,8 +242,13 @@ Placeholders `:name` are converted to psycopg2 `%(name)s` only in code regions
 `normalize_sql()` parses with `sqlglot` (PostgreSQL dialect) and replaces
 every literal, named placeholder and positional parameter with an anonymous
 placeholder, then serialises with `normalize=True` and without comments. A
-regex fallback handles SQL that sqlglot cannot parse. The fingerprint is the
-first 16 hex characters of the SHA-256 of that canonical string.
+regex fallback handles SQL that sqlglot cannot parse. Literal redaction is
+shared with runtime capture: `redact_sql_literal()` handles standard strings,
+`E''`/`B''`/`X''`/`U&''`/`N''` prefixed strings, dollar-quoted strings,
+numbers and placeholder forms (`%s`, `%(name)s`, `?`, `:name`, `$N`), preserves
+`::` casts and double-quoted identifiers, and drops an unterminated literal
+rather than leaking it. The fingerprint is the first 16 hex characters of the
+SHA-256 of that canonical string.
 
 ### SQL anti-pattern analysis
 
@@ -502,6 +514,7 @@ with a 30 s busy timeout. Tables:
 | `impacts` | Version-aware impact records (schema versions, git commit, query fingerprints, changes, affected queries, summary + full JSON `data`). |
 | `fix_candidates` | Candidate fixes per impact (kind, SQL, targets, rationale, status, `verification_id`). |
 | `verifications` | Counterfactual verification results (verdict, baseline, before/after metrics, trade-offs + full JSON `data`). |
+| `runtime_captures` | Additive (Stage 5) saved runtime captures: label, capture id, timestamp, JSON snapshot and latest analysis JSON. Created with `CREATE TABLE IF NOT EXISTS` so pre-0.5.0 databases upgrade on open; existing tables and `stats()` shape are unchanged (`runtime_stats()` reports the count). |
 
 `resolve_baselines(ref)` resolves `None`/`"latest"` (latest per query id), a
 label (latest per query id among bindings), or a single baseline id. Label
@@ -847,6 +860,118 @@ Decisions that bound these layers are recorded in
 safety, conservative ORM extraction, reproducible benchmarks and schema
 modeling uncertainty.
 
+## Stage 5 additions (0.5.0)
+
+### Runtime capture and privacy (`runtime/recorder.py`)
+
+- `RuntimeRecorder` (in-memory, bounded by `max_events`/`max_requests`, with
+  request-level sampling) records query events inside `recorder.request(...)`
+  scopes. Request context lives in `contextvars`, so concurrent threads and
+  async tasks are isolated; nested scopes reuse the outer scope. Executions
+  outside a request scope become single-event unattributed records rather than
+  synthetic loops. `recorder.finish()` returns a `RuntimeCapture`.
+- Each request records the observed endpoint/method, `endpoint_source`
+  (`explicit`, `framework_route`, `path_template`, `unattributed`),
+  `mapping_source` (`observed` vs `unattributed`), optional status/backend
+  labels, wall-clock duration and its query events.
+- Each `QueryEvent` stores normalised SQL only (`_normalize_strict` via
+  sqlglot; hardened `fallback_normalize_sql` on parse failure), a fingerprint,
+  a `shape_key` (normalised SQL with `IN (...)` cardinality collapsed),
+  statement type, binding count, an opaque `binding_key`
+  (`HMAC-SHA256(per-capture random secret, raw SQL + canonical bindings)[:16]`,
+  never reversible from the exported capture), duration, rows, error class
+  name, optional source location and ORM/driver labels. Parameters, raw SQL,
+  exception messages and connection strings are never stored.
+- Recorder entry points swallow internal errors and increment
+  `internal_errors`; the host application's queries, transactions and
+  exceptions are not altered. Source capture is opt-in (`capture_source`).
+- Capture JSON I/O lives in `runtime/capture.py` (`write_capture`,
+  `load_capture_file`, `resolve_capture_ref`); POSIX files are written
+  owner-only on a best-effort basis.
+
+### Integrations (`runtime/integrations.py`)
+
+| Integration | API | Mechanism |
+|---|---|---|
+| SQLAlchemy | `instrument_sqlalchemy(recorder, engine, orm="sqlalchemy", driver=None)` → unsubscribe callable | Lazy `sqlalchemy.event.listen` for `before_cursor_execute`, `after_cursor_execute`, `handle_error` on the engine's `before_cursor_execute` hook set. Successful statements are recorded in `after_cursor_execute`; failures in `handle_error` (error class only); no duplicates. |
+| DB-API (psycopg2-style) | `instrument_connection(recorder, connection, orm=None, driver=None)` | Proxy connection/cursor recording `execute`, `executemany`, `callproc` with timings; no-parameter executions record zero bindings. |
+| Django | `django_execute_wrapper(recorder)` / `django_instrumentation(recorder, connection)` | Used with Django's `connection.execute_wrapper(...)`; Django stays an application dependency. |
+| WSGI | `RuntimeMiddleware(app, recorder, endpoint_resolver=None)` | Resolves endpoint template (resolver, else templated `PATH_INFO`, query string never read), sets status and records exceptions. |
+| ASGI | `ASGIRuntimeMiddleware(app, recorder, endpoint_resolver=None)` | Resolves endpoint from resolver, `scope["route"]` template or templated `scope["path"]`; non-HTTP scopes pass through. |
+| Generic | `recorder.request(endpoint=..., method=..., endpoint_source=..., backend=...)` | Explicit request scope (`with ... as handle: handle.set_status(...)`). |
+
+All entry points are opt-in and local; no integration opens a database or
+network connection of its own.
+
+### Analysis (`runtime/analyzer.py`)
+
+`analyze_capture(capture, min_repetitions=5, min_distinct_bindings=2)` returns
+a `RuntimeAnalysis` with:
+
+- `endpoints`: per observed operation (`GET /path` or `(unattributed)`):
+  requests, observed duration counts, latency mean/median/p95, summed DB time,
+  DB time per request, DB-time share of request latency (where durations
+  exist), queries/request, N+1 occurrences, redundant executions/time and
+  provenance (`observed` or `unattributed`).
+- `queries` and `query_endpoint_map`: query-shape summaries and observed
+  query↔endpoint usage (executions, DB time, requests, mapping source).
+- `requests`: per-request summaries correlating query count, summed observed DB
+  time and request duration (explicitly correlation, not causation; concurrent
+  queries can overlap).
+- Repeated-pattern classification per request and query `shape_key`:
+  - `batched` — any `executemany`/batch marker (never N+1);
+  - `below_threshold` — count < `min_repetitions`;
+  - `repeated_constant` — count >= threshold with ≤ 1 distinct binding token;
+  - `inconclusive_repeat` — count >= threshold and ≥ 2 distinct bindings, but
+    variation ratio < 0.5 (confidence `low`, excluded from findings);
+  - `n_plus_one` — count >= threshold, distinct bindings >=
+    `min_distinct_bindings` and variation ratio >= 0.5. Confidence is `high`
+    when ratio >= 0.8, the statement is a successful `SELECT` and captured
+    source locations agree (or none were captured); otherwise `medium`.
+  Only `n_plus_one` entries appear in `nplusone_findings`; all classes are in
+  `repeated_patterns` with reasons/evidence. Per occurrence redundancy is
+  `count - 1` executions and `sum(duration) - median(duration)` observed DB
+  time; aggregates report occurrences, total/max executions, distinct
+  bindings, redundant executions/time, share of captured DB time, observed
+  endpoints and sources.
+- `notes`: sampling, truncation, unattributed/unscoped requests, threshold
+  policy and correlation caveats.
+
+### Comparison (`runtime/compare.py`)
+
+`compare_captures(before, after, min_requests=3, latency_threshold_pct=20.0)`
+returns a `RuntimeComparisonReport` keyed by observed operation:
+
+- Structural signals (always compared from observed counts):
+  queries/request is material when `abs(delta) >= 0.5` and
+  (`abs(delta_pct) >= 10%` or before is zero); N+1 occurrences and redundant
+  work are compared directly.
+- Timing signals (DB time/request, request-latency median and p95) are compared
+  only when both sides meet `min_requests` with observed timings, and the
+  material threshold is `latency_threshold_pct` (from `thresholds.latency_pct`);
+  otherwise they are reported as insufficient.
+- Per-endpoint verdicts: `improved`, `regressed`, `mixed`, `unchanged`,
+  `inconclusive`, `not_comparable`; overall verdict aggregates comparable
+  endpoints (`improved`/`regressed`/`mixed`/`unchanged`/`inconclusive`).
+- Service/environment/Python/platform/sampling-rate mismatches, truncation
+  and small samples are surfaced as warnings/notes; evidence strings record
+  before→after values and percentage deltas.
+
+### CLI and storage (`cli/commands/runtime.py`, `storage/sqlite_store.py`)
+
+- `planguard runtime analyze` accepts a capture file or `stored:LABEL` /
+  `--stored LABEL`, optional `--save-label`, threshold overrides,
+  `terminal|json` output and `-o FILE`; `planguard runtime compare` accepts two
+  capture references with `--min-requests`, `--format`, `-o` and
+  `--fail-on-regression` (exit `10` on overall `regressed`/`mixed`).
+- `SQLiteStore` adds `save_runtime_capture`, `get_runtime_capture`,
+  `get_runtime_capture_by_label`, `get_runtime_analysis`,
+  `list_runtime_captures`, `delete_runtime_capture` and `runtime_stats()`.
+  Reading a stored reference re-runs analysis with the CLI/config thresholds
+  on the stored capture content (a new analysis `id`/`created_at` is generated
+  each invocation; content is otherwise equal).
+- Security/privacy guidance is in [security.md](security.md).
+
 ## Extension points
 
 - **New database adapter** — implement `DatabaseAdapter`, add a plan parser to
@@ -865,6 +990,10 @@ modeling uncertainty.
   code.
 - **New fix candidate kind** — extend `impact/candidates.py` and the
   verification engine if the fix needs special safety rules.
+- **New runtime integration** — add a helper in `runtime/integrations.py` that
+  calls the recorder inside try/except-safe hooks; keep privacy rules in
+  `runtime/recorder.py` (never pass raw params/errors to storage). Endpoint
+  attribution is observed-only by design.
 - **Team metadata store** — `SQLiteStore` is the only storage implementation;
   a PostgreSQL-backed store can mirror its interface for shared baselines and
   impact history.

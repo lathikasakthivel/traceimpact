@@ -26,6 +26,28 @@ _QID_RE = re.compile(r"/\*\s*planguard:qid=([A-Za-z0-9_\-:.]+)\s*\*/", re.IGNORE
 _DIRECTIVE_RE = re.compile(r"^\s*--\s*@?([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
 _DOLLAR_TAG_RE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$")
 
+# Literal-looking AST nodes whose content must never survive normalisation.
+# sqlglot represents PostgreSQL dollar-quoted strings, E'', B'', X'', U&''
+# and N'' with dedicated node types rather than exp.Literal.
+SQL_LITERAL_NODES = (
+    exp.Literal,
+    exp.Placeholder,
+    exp.Parameter,
+    exp.RawString,
+    exp.ByteString,
+    exp.BitString,
+    exp.HexString,
+    exp.UnicodeString,
+    exp.National,
+)
+
+
+def redact_sql_literal(node: exp.Expression) -> exp.Expression:
+    """Replace a literal/placeholder AST node with an anonymous placeholder."""
+    if isinstance(node, SQL_LITERAL_NODES):
+        return exp.Placeholder()
+    return node
+
 
 @dataclass
 class SqlStatement:
@@ -423,12 +445,9 @@ def normalize_sql(sql: str, dialect: str = DEFAULT_DIALECT) -> str:
         # Literals, named placeholders (:name, %(name)s) and positional
         # placeholders (%s, $1) all canonicalise to the same anonymous marker so
         # the same query written in code, query files and psycopg style shares
-        # one fingerprint.
-        transformed = tree.transform(
-            lambda node: exp.Placeholder()
-            if isinstance(node, (exp.Literal, exp.Placeholder, exp.Parameter))
-            else node
-        )
+        # one fingerprint. Dollar-quoted and byte/bit/unicode strings are
+        # dedicated sqlglot nodes and must be redacted too.
+        transformed = tree.transform(redact_sql_literal)
         return transformed.sql(dialect=dialect, normalize=True, comments=False)
     except Exception:
         return _fallback_normalize(sql)

@@ -24,6 +24,7 @@ from planguard.cli.commands.core import (
 from planguard.cli.commands.drift import drift_cmd
 from planguard.cli.commands.impact import impact_group
 from planguard.cli.commands.index import index_group
+from planguard.cli.commands.runtime import runtime_group
 from planguard.cli.commands.scan import scan_cmd
 from planguard.cli.commands.serve import serve_cmd
 from planguard.cli.commands.verify import verify_cmd
@@ -77,6 +78,7 @@ cli.add_command(impact_group)
 cli.add_command(drift_cmd)
 cli.add_command(verify_cmd)
 cli.add_command(workload_group)
+cli.add_command(runtime_group)
 cli.add_command(code_group)
 cli.add_command(serve_cmd)
 cli.add_command(doctor_cmd)

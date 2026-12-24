@@ -25,6 +25,7 @@ from planguard.models.impact import (
     VerificationResult,
 )
 from planguard.models.regression import ComparisonReport
+from planguard.models.runtime import RuntimeAnalysis, RuntimeCapture
 from planguard.storage.ids import baseline_from_metrics, compute_baseline_id
 
 SCHEMA = """
@@ -140,6 +141,24 @@ CREATE TABLE IF NOT EXISTS verifications (
 );
 CREATE INDEX IF NOT EXISTS idx_verifications_impact ON verifications(impact_id);
 CREATE INDEX IF NOT EXISTS idx_verifications_created_at ON verifications(created_at);
+
+CREATE TABLE IF NOT EXISTS runtime_captures (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    label TEXT,
+    service TEXT,
+    environment TEXT,
+    git_commit TEXT,
+    git_branch TEXT,
+    request_count INTEGER,
+    query_count INTEGER,
+    nplusone_findings INTEGER,
+    sample_rate REAL,
+    data TEXT NOT NULL,
+    analysis TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_captures_label ON runtime_captures(label);
+CREATE INDEX IF NOT EXISTS idx_runtime_captures_created_at ON runtime_captures(created_at);
 """
 
 
@@ -773,6 +792,127 @@ class SQLiteStore:
             item["resolved"] = bool(item["resolved"])
             results.append(item)
         return results
+
+    # -- runtime captures --------------------------------------------------
+    def save_runtime_capture(
+        self,
+        capture: RuntimeCapture,
+        *,
+        label: Optional[str] = None,
+        analysis: Optional[RuntimeAnalysis] = None,
+    ) -> RuntimeCapture:
+        """Persist a runtime capture and optional analysis (additive table).
+
+        Re-saving the same capture id keeps the original ``created_at`` and,
+        when not supplied, the previous label/analysis.
+        """
+        if not capture.id:
+            raise StorageError("Runtime capture has no id; call RuntimeRecorder.finish() first.")
+        created = _now()
+        query_count = sum(len(request.queries) for request in capture.requests)
+        with self._tx() as cur:
+            existing = cur.execute(
+                "SELECT created_at, label, nplusone_findings, analysis "
+                "FROM runtime_captures WHERE id = ?",
+                (capture.id,),
+            ).fetchone()
+            if existing is not None:
+                created = existing["created_at"] or created
+                effective_label = label if label is not None else existing["label"]
+                if analysis is not None:
+                    analysis_json = analysis.model_dump_json()
+                    nplusone = len(analysis.nplusone_findings)
+                else:
+                    analysis_json = existing["analysis"]
+                    nplusone = int(existing["nplusone_findings"] or 0)
+            else:
+                effective_label = label
+                analysis_json = analysis.model_dump_json() if analysis is not None else None
+                nplusone = len(analysis.nplusone_findings) if analysis is not None else 0
+            metadata = capture.metadata
+            cur.execute(
+                """
+                INSERT OR REPLACE INTO runtime_captures (
+                    id, created_at, label, service, environment, git_commit, git_branch,
+                    request_count, query_count, nplusone_findings, sample_rate, data, analysis
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    capture.id,
+                    created,
+                    effective_label,
+                    metadata.service,
+                    metadata.environment,
+                    metadata.git_commit,
+                    metadata.git_branch,
+                    len(capture.requests),
+                    query_count,
+                    nplusone,
+                    metadata.sample_rate,
+                    capture.model_dump_json(),
+                    analysis_json,
+                ),
+            )
+        return capture
+
+    def get_runtime_capture(self, capture_id: str) -> Optional[RuntimeCapture]:
+        row = self._conn.execute(
+            "SELECT data FROM runtime_captures WHERE id = ?", (capture_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            return RuntimeCapture.model_validate(json.loads(row["data"]))
+        except Exception as exc:
+            raise StorageError(f"Stored runtime capture {capture_id} is invalid: {exc}") from exc
+
+    def get_runtime_capture_by_label(self, label: str) -> Optional[RuntimeCapture]:
+        row = self._conn.execute(
+            "SELECT id FROM runtime_captures WHERE label = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (label,),
+        ).fetchone()
+        if row is None:
+            return None
+        return self.get_runtime_capture(row["id"])
+
+    def get_runtime_analysis(self, capture_id: str) -> Optional[RuntimeAnalysis]:
+        row = self._conn.execute(
+            "SELECT analysis FROM runtime_captures WHERE id = ?", (capture_id,)
+        ).fetchone()
+        if row is None or not row["analysis"]:
+            return None
+        try:
+            return RuntimeAnalysis.model_validate(json.loads(row["analysis"]))
+        except Exception as exc:
+            raise StorageError(f"Stored runtime analysis for {capture_id} is invalid: {exc}") from exc
+
+    def list_runtime_captures(
+        self, *, label: Optional[str] = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT id, created_at, label, service, environment, git_commit, git_branch, "
+            "request_count, query_count, nplusone_findings, sample_rate FROM runtime_captures"
+        )
+        params: list[Any] = []
+        if label is not None:
+            sql += " WHERE label = ?"
+            params.append(label)
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        params.append(limit)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_runtime_capture(self, capture_id: str) -> bool:
+        with self._tx() as cur:
+            cur.execute("DELETE FROM runtime_captures WHERE id = ?", (capture_id,))
+            return cur.rowcount > 0
+
+    def runtime_stats(self) -> dict[str, int]:
+        count = int(
+            self._conn.execute("SELECT COUNT(*) AS n FROM runtime_captures").fetchone()["n"]
+        )
+        return {"runtime_captures": count}
 
     def impact_stats(self) -> dict[str, int]:
         def count(table: str) -> int:

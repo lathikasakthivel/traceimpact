@@ -8,7 +8,7 @@ happened, recommends and tests indexes, and turns all of it into a CI/CD gate.
 Everything runs on your machine. There is no mandatory SaaS, no upload, and
 the only metadata store is a SQLite file in your project (`.planguard/planguard.db`).
 
-> **Project status:** `0.4.0` (alpha). Stage 4 implementation and internal
+> **Project status:** `0.5.0` (alpha). Stage 5 implementation and internal
 > validation are complete. Final end-to-end acceptance testing and
 > production-readiness sign-off are pending; see
 > [docs/project-status.md](docs/project-status.md).
@@ -42,6 +42,7 @@ PlanGuard closes that loop:
 | **Verify** | `planguard verify` measures a candidate fix (or several composed candidates) before/after in isolation, compares both against the stored baseline and reports read benefit plus write/storage/lock-contention/throughput trade-offs. |
 | **PR check** | `planguard check` benchmarks only changed/affected queries, compares against the target branch baseline, and publishes a GitHub Check run + idempotent PR comment or a GitLab commit status + idempotent MR note (or a local summary). |
 | **Workload** | Profiles real traffic from `pg_stat_statements` and replays it with concurrency. |
+| **Runtime** | Opt-in Python instrumentation observes queries per application request (SQLAlchemy events, DB-API proxy, Django `execute_wrapper`, WSGI/ASGI middleware), detects and quantifies N+1 patterns, maps observed queries to endpoints, correlates request and DB time, and compares before/after captures with evidence. |
 
 ---
 
@@ -57,8 +58,15 @@ The differentiation is the integrated pre-merge workflow, not branding:
 | SQL regression benchmarks | RegreSQL | Run SQL query suites and compare results/timings | PlanGuard adds plan-aware regression scoring, causality, parameter sweeps, baselines, CI gating and migration impact. |
 | Query drift / SQL linters | QueryDrift, Praxion, SQLFluff-style tools | Detect changed or risky SQL statically | PlanGuard measures real execution plans and ties changed migrations/code to affected queries with measured before/after evidence. |
 
-Technically defensible capabilities in 0.4.0:
+Technically defensible capabilities in 0.5.0:
 
+- **Application runtime intelligence** — opt-in request-scoped capture for
+  Python applications (SQLAlchemy engine events, PEP 249 proxy, Django
+  `execute_wrapper`, WSGI/ASGI middleware), observed query-to-endpoint mapping,
+  evidence-graded N+1 detection/quantification (excluding batched and constant
+  repeats), request/DB-time correlation and before/after comparison with
+  structural-versus-timing evidence. Captures never store parameter values,
+  raw literal SQL, exception messages, query strings or credentials.
 - **Reproducible benchmarks with explicit uncertainty** — named sampling
   profiles, recorded cache policy and environment metadata, environment
   comparability checks, variability/sample-sufficiency reporting, bootstrap
@@ -174,6 +182,10 @@ planguard verify --file migrations/003_fix.sql
 planguard impact compose <candidate-id-1> <candidate-id-2>
 planguard verify --candidate <candidate-id-1> --candidate <candidate-id-2>
 planguard drift --replay
+
+# 8. Runtime evidence from an instrumented application
+planguard runtime analyze capture.json
+planguard runtime compare before.json after.json
 ```
 
 `planguard init` and `planguard scan` never execute application code or modify
@@ -190,10 +202,11 @@ drops it afterwards. PlanGuard **never** mutates a non-isolated target database
 unless you explicitly opt in (`isolation.mode: none` plus
 `benchmarks.setup_target: true`).
 
-The Stage 4 e-commerce demo (`demo/ecommerce/`) adds six related tables, raw
-SQL and SQLAlchemy ORM queries, parameter sweeps, an N+1 example, advanced
-schema drift, composition and isolated verification. Runbook and expected
-results: [demo/ecommerce/README.md](demo/ecommerce/README.md).
+The Stage 4/5 e-commerce demo (`demo/ecommerce/`) adds six related tables, raw
+SQL and SQLAlchemy ORM queries, parameter sweeps, an N+1 loop with a batched
+fix, advanced schema drift, composition, isolated verification and a runtime
+capture/compare workflow. Runbook and expected results:
+[demo/ecommerce/README.md](demo/ecommerce/README.md).
 
 ```bash
 cd demo/ecommerce
@@ -244,6 +257,7 @@ planguard code map
 | `planguard index recommend` | Missing-index recommendations, redundancy detection, optional HypoPG verification. |
 | `planguard index test` | Measure a candidate index's read benefit and write overhead in isolation. |
 | `planguard workload profile\|replay` | Capture `pg_stat_statements` traffic and replay it with concurrency. |
+| `planguard runtime analyze\|compare` | Analyze request-scoped runtime captures for N+1 patterns and endpoint attribution; compare before/after captures with evidence. |
 | `planguard code extract\|map` | Extract SQL from application code and map benchmark queries to it. |
 | `planguard doctor` | Check config, database, extensions, Docker, git and metadata store. |
 | `planguard serve` | Start the optional local REST API (`pip install -e ".[api]"`). |
@@ -265,7 +279,7 @@ with options and examples: [docs/cli.md](docs/cli.md).
 | `6` | Benchmark error |
 | `7` | Isolation error (scratch DB / Docker) |
 | `8` | Metadata store error |
-| `10` | **Performance gate/check/verify failed or schema drift detected** (`RegressionDetected`) |
+| `10` | **Performance gate/check/verify failed, schema drift detected or runtime comparison regressed** (`RegressionDetected`) |
 | `130` | Interrupted |
 
 ---
@@ -412,12 +426,16 @@ simulation and baseline-persistence patterns are covered in
 | [docs/configuration.md](docs/configuration.md) | Complete `planguard.yml` reference, environment variables, query file directives, placeholders and `qid` tags. |
 | [docs/ci-cd.md](docs/ci-cd.md) | GitHub Actions action/workflow, GitLab CI, baseline persistence strategies, reports and exit codes. |
 | [docs/demo.md](docs/demo.md) | End-to-end walkthrough of the original demo project. |
-| [demo/ecommerce/README.md](demo/ecommerce/README.md) | Stage 4 e-commerce demo runbook: raw SQL + ORM, migrations, drift, impact, compose, verify and reports. |
+| [docs/security.md](docs/security.md) | Local data handling, runtime-capture privacy, redaction, bounds, retention and CI token safety. |
+| [demo/ecommerce/README.md](demo/ecommerce/README.md) | Stage 4/5 e-commerce demo runbook: raw SQL + ORM, migrations, drift, impact, compose, verify, runtime N+1 capture/compare and reports. |
 | [docs/orm-support.md](docs/orm-support.md) | Supported/refused ORM extraction patterns, representative-vs-runtime SQL and local validation evidence. |
 | [docs/development.md](docs/development.md) | Local setup, unit and integration tests, PostgreSQL test cluster, linting, project layout, contributor roadmap. |
 | [docs/project-status.md](docs/project-status.md) | Implemented-vs-deferred feature inventory, known limitations, technical debt, and the testing-phase handoff checklist. |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records (local-first/isolation, external safety, conservative ORM, reproducible benchmarks, schema uncertainty). |
 | [docs/research/stage-4-competitive-analysis.md](docs/research/stage-4-competitive-analysis.md) | Evidence-based comparison with PostgreSQL performance/migration tools. |
+| [docs/research/stage-5-competitive-analysis.md](docs/research/stage-5-competitive-analysis.md) | Stage 5 research: N+1 detection, runtime attribution, workload capture/replay and multi-service correlation landscape. |
+| [docs/research/stage-5-technical-feasibility.md](docs/research/stage-5-technical-feasibility.md) | Stage 5 feasibility, selection, privacy design and deferred capabilities. |
+| [docs/stage-5-implementation-report.md](docs/stage-5-implementation-report.md) | Stage 5 implementation, validation evidence, demo measurements and limitations. |
 | [ROADMAP.md](ROADMAP.md) | Direction: CI providers, workload intelligence, write-cost-aware indexing, deeper causality, database adapters. |
 | [CHANGELOG.md](CHANGELOG.md) | Release history. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow, good first issues, coding standards, commit expectations. |

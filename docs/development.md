@@ -78,7 +78,14 @@ them even in a full run.
 | `test_schema_modeling.py` | Advanced PostgreSQL DDL catalog modeling, normalization, identifier rewrite, constraints/indexes/views/partitions, migrations history fixtures. |
 | `test_reproducibility.py` | Benchmark profiles/cache policy, environment metadata/comparability, noise/sample sufficiency, CI/uncertainty and plan-vs-timing regression separation. |
 | `test_onboarding.py` | PostgreSQL URL validation/redaction, connection failure hints, platform-aware `init` next steps, wide `doctor` diagnostics. |
-| `test_demo_ecommerce.py` | Static consistency checks for the `demo/ecommerce` configs, migrations, seed/queries, raw+ORM extraction and 7/7 code mapping. |
+| `test_demo_ecommerce.py` | Static consistency checks for the `demo/ecommerce` configs, migrations, seed/queries, raw+ORM extraction, 7/7 code mapping and runtime demo assets. |
+| `test_runtime_recorder.py` | Request scopes, context isolation, sampling, bounds/truncation, privacy (no raw params/literals/messages), binding-token determinism/opacity, error isolation, fallback SQL normalisation. |
+| `test_runtime_analyzer.py` | Episodes of N+1 vs constant/batched/below-threshold/low-variation repeats, confidence rules, quantification, endpoint/query mapping, request correlation, sampling/truncation notes. |
+| `test_runtime_compare.py` | Before/after verdicts, structural vs timing thresholds, min-request gating, warnings, evidence strings and comparison CLI payloads. |
+| `test_runtime_capture.py` | Capture JSON write/load/round-trip, stored:LABEL resolution, invalid input errors, POSIX permission handling (skipped on Windows where not applicable). |
+| `test_runtime_storage.py` | Additive `runtime_captures` persistence, save/get/list/delete, label replacement, analysis retrieval, existing `stats()` compatibility. |
+| `test_runtime_integrations.py` | DB-API proxy, SQLAlchemy event hooks (fake engine), Django `execute_wrapper` (fake connection), WSGI/ASGI middleware attribution, patching of forwarded parameters/errors. |
+| `test_runtime_cli.py` | `runtime analyze` / `runtime compare` help, terminal/JSON output, `--save-label`/`stored:`, thresholds, file output, exit codes (`0`, `2`, `8`, `10`). |
 | `test_api.py` | FastAPI endpoints via `TestClient` (skipped if `fastapi` is not installed). |
 
 Plan fixtures in `tests/fixtures/plan_*.json` are real PostgreSQL `EXPLAIN
@@ -169,6 +176,20 @@ PostgreSQL:
 - benchmark environment metadata and warm vs. cold session cache-mode
   comparability are exercised in scratch isolation.
 
+`tests/integration/test_stage5_postgres.py` covers Stage 5 against live
+PostgreSQL (each test creates/drops its own `planguard_s5_*` database):
+
+- real psycopg2 DB-API proxy instrumentation: `execute`, `executemany` and
+  failing statements captured per request, literal/secret redaction in the
+  capture and analysis JSON, error type recorded without message, N+1 finding
+  with varying bindings, query↔endpoint map and per-request correlation;
+- real SQLAlchemy 2.0.38 engine instrumentation through
+  `instrument_sqlalchemy`: N+1 loop before vs batched query after, N+1 findings
+  removed, structural evidence and `improved` comparison verdict;
+- optional live Django 6.0.11 `connection.execute_wrapper` capture (skipped
+  unless Django is importable on `PYTHONPATH`), recording normalised SQL,
+  error-free queries and an unambiguous N+1 finding.
+
 Tests that need optional extensions skip cleanly (`hypopg`), and the whole
 module skips when the maintenance database is unreachable.
 
@@ -246,6 +267,7 @@ this environment; validate it with a real tag before announcing a release.
         ├── test_stage2_postgres.py # impact, verification, check
         ├── test_stage3_postgres.py # drift/replay, lock probe, composed verification/throughput
         └── test_stage4_postgres.py # advanced schema introspection/drift, benchmark metadata/cache
+        └── test_stage5_postgres.py # runtime DB-API/SQLAlchemy/Django instrumentation, N+1 and comparison
 ```
 
 ## Contributor roadmap and good first issues
@@ -265,6 +287,10 @@ starter tasks. The future extension points most useful to contributors are:
   notes rather than guessing.
 - **CI providers:** implement `CiProvider` and resolution from `ci.provider`;
   keep tokens out of reports and avoid network calls when unconfigured.
+- **Runtime integrations:** add a helper in `runtime/integrations.py` that
+  forwards only SQL, parameters count/keyed token, duration and error class to
+  `RuntimeRecorder`; never store raw parameter values, messages, query strings
+  or credentials.
 - **Refactors:** split `cli/commands/core.py` gate/report helpers and share a
   prepared-isolation-database lifecycle helper between
   `benchmark/orchestrator.py` and `impact/verify.py`; enable `ruff`/`mypy` in
@@ -368,6 +394,21 @@ planguard code map --config planguard.yml --json
 
 Full runbook, expected results and honest limitations:
 [demo/ecommerce/README.md](../demo/ecommerce/README.md).
+
+Stage 5 runtime demo on the same seeded standalone database (SQLAlchemy
+instrumentation, N+1 capture vs batched fix, analysis and comparison):
+
+```bash
+cd demo/ecommerce
+python scripts/setup_demo_db.py --recreate --orders 1000
+python scripts/runtime_demo.py --dsn <printed DEMO_DATABASE_URL> --requests 5
+planguard runtime analyze reports/runtime/before.json
+planguard runtime compare reports/runtime/before.json reports/runtime/after.json
+```
+
+The runtime script writes ignored capture files under `reports/runtime/`.
+Query counts, N+1 findings and redundant executions are deterministic for
+fixed data; millisecond timings are illustrative local measurements.
 
 Original Stage 2/3 demo: see [demo.md](demo.md). The short version:
 

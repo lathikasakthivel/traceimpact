@@ -213,6 +213,32 @@ No Django or .NET package was added to PlanGuard's dependencies or CI by this
 validation; those runtime probes are optional evidence, not persistent test
 requirements.
 
+### Runtime instrumentation evidence (Stage 5 / 0.5.0)
+
+Static extraction still cannot see loop counts or runtime endpoint context.
+Stage 5 adds opt-in **runtime** instrumentation for Python applications, which
+is separate from the static extractor:
+
+- `instrument_sqlalchemy(recorder, engine)` attaches SQLAlchemy cursor events
+  and returns an unsubscribe callable; executed SQL is normalised and recorded
+  per request without parameter values.
+- `instrument_connection(recorder, connection)` proxies a PEP 249
+  connection/cursor (`execute`, `executemany`, `callproc`).
+- `django_execute_wrapper(recorder)` / `django_instrumentation(recorder, conn)`
+  integrate with Django's `connection.execute_wrapper(...)`.
+
+Local validation evidence: `tests/integration/test_stage5_postgres.py` runs
+real SQLAlchemy 2.0.38 queries against PostgreSQL 16.11 (an N+1 loop of 7
+queries/request before vs 2 queries/request batched after, N+1 finding removed,
+comparison verdict `improved`), a live psycopg2 DB-API proxy run (execute,
+executemany, error request; literal/secret redaction; N+1 detection) and an
+optional live Django 6.0.11 `execute_wrapper` run when Django is available on
+`PYTHONPATH`. Unit tests cover fake DB-API/SQLAlchemy/Django hooks and
+WSGI/ASGI middleware. N+1 detection is a heuristic on observed query shapes
+and binding-token variation; see [architecture.md](architecture.md#stage-5-additions-050).
+Runtime integration does not change the static reconstruction rules or
+coverage below.
+
 ## Limitations
 
 - Only Python and C# source files are scanned.
@@ -224,9 +250,14 @@ requirements.
   distinct-on and random ordering are refused.
 - EF Core: string functions, navigation traversal and complex projections are
   refused; only fluent `DbSet` chains in scanned files are recognized.
-- `Include`/`select_related`/`selectinload` loader queries are not synthesized,
-  so their extra JOINs or N+1 follow-ups are not attributed to distinct query
-  fingerprints.
+- `Include`/`select_related`/`selectinload` loader queries are not synthesized
+  statically, so their extra JOINs or N+1 follow-ups are not attributed to
+  distinct query fingerprints by the static extractor. Use the opt-in Python
+  runtime instrumentation (`planguard.runtime`) to observe actual executed
+  statements, N+1 loops and endpoint attribution.
+- Runtime integrations cover Python only (SQLAlchemy, PEP 249/psycopg2-style
+  connections, Django `execute_wrapper`, WSGI/ASGI). Native EF Core/Npgsql
+  runtime hooks are deferred; C# remains static-only.
 - The representative SQL is for attribution/fingerprinting and should not be
   pasted into benchmarks as a replacement for the real ORM query.
 - Framework support claims must stay scoped to the fixtures and runtime versions

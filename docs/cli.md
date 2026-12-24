@@ -24,6 +24,8 @@ Commands:
   index      Index intelligence: recommendations, redundancy detection...
   init       Create a tailored PlanGuard configuration by inspecting the...
   report     Generate a report from a stored benchmark run and/or...
+  runtime    Application runtime intelligence: observe queries in requests,
+             detect N+1 patterns and compare captures.
   scan       Inspect a project: frameworks, queries, migrations, seed data...
   serve      Start the local PlanGuard REST API (requires the 'api' extra).
   verify     Evaluate whether a fix resolves a regression and what it costs
@@ -826,6 +828,101 @@ planguard code map --json
 
 ---
 
+## `planguard runtime`
+
+Application runtime intelligence: analyze captures recorded in-process by an
+instrumented Python application, and compare before/after captures.
+
+Captures are produced with `planguard.runtime` (see
+[docs/architecture.md](architecture.md#stage-5-additions-050) and
+[docs/configuration.md](configuration.md#runtime)). The CLI never connects to
+a database and never executes captured SQL. Captures store normalised SQL,
+opaque binding tokens, observed endpoint labels and timings — never parameter
+values, credentials, query strings or exception messages.
+
+`CAPTURE`, `BEFORE` and `AFTER` are either JSON capture files or
+`stored:LABEL` references for captures saved in the local metadata store.
+`runtime analyze --stored LABEL` is equivalent to `stored:LABEL`.
+
+### `runtime analyze [CAPTURE]`
+
+Analyze a runtime capture for N+1 patterns, query/endpoint correlation and
+per-request DB-time correlation.
+
+| Option | Description |
+|---|---|
+| `--stored TEXT` | Analyze the capture saved in the local store under `LABEL` (same as `stored:LABEL`). |
+| `--save-label TEXT` | Save the capture and its analysis in the local store under `LABEL` (overwrites an existing label). |
+| `--config PATH` | Path to `planguard.yml`. |
+| `--min-repetitions INTEGER` | Minimum executions of one query shape in a request to be an N+1 candidate (default: `runtime.min_repetitions`, `5`; must be `>= 2`). |
+| `--min-distinct-bindings INTEGER` | Minimum distinct binding tokens in a request for parameter variation (default: `runtime.min_distinct_bindings`, `2`; must be `>= 2`). |
+| `--format [terminal\|json]` | Output format (default `terminal`). |
+| `-o, --output TEXT` | Write the JSON analysis to a file. |
+
+The analysis reports:
+- per-endpoint request counts, queries/request, N+1 occurrences, redundant
+  executions and redundant observed DB time;
+- `nplusone_findings` (only `n_plus_one` candidates, with confidence, reason,
+  evidence, endpoints, sources and share of DB time);
+- `repeated_patterns` (all repeated classifications: `batched`,
+  `below_threshold`, `repeated_constant`, `inconclusive_repeat`,
+  `n_plus_one`);
+- observed query↔endpoint map (`observed` vs `unattributed` provenance, never
+  inferred);
+- per-request summaries correlating query count, summed observed DB time and
+  request duration;
+- notes for sampling, truncation, unattributed requests and unscoped queries.
+
+```bash
+planguard runtime analyze capture.json
+planguard runtime analyze capture.json --format json -o analysis.json
+planguard runtime analyze --stored before --save-label before
+planguard runtime compare stored:before stored:after
+```
+
+### `runtime compare BEFORE AFTER`
+
+Compare two captures endpoint-by-endpoint using observed endpoint/method as
+the key.
+
+| Option | Description |
+|---|---|
+| `--config PATH` | Path to `planguard.yml`. |
+| `--min-requests INTEGER` | Minimum observed requests on both sides for timing comparison (default: `runtime.min_requests_for_comparison`, `3`; must be `>= 1`). |
+| `--fail-on-regression` | Exit with code `10` when the overall verdict is `regressed` or `mixed`. |
+| `--format [terminal\|json]` | Output format (default `terminal`). |
+| `-o, --output TEXT` | Write the JSON comparison report to a file. |
+
+Comparison rules:
+- **Structural signals** always compare observed counts: queries/request is
+  material when `abs(delta) >= 0.5` AND (`abs(delta pct) >= 10%` or before is
+  zero); N+1 occurrence counts and redundant work are compared directly.
+- **Timing signals** (DB time per request, request-latency median and p95) are
+  compared only when both captures have at least `min_requests` requests with
+  observed timing, and the material threshold is `thresholds.latency_pct`
+  (default `20%`). Otherwise timing is shown as insufficient/not comparable.
+- Per-endpoint verdicts: `improved`, `regressed`, `mixed`, `unchanged`,
+  `inconclusive`, `not_comparable` (endpoint appears on one side only).
+- Overall verdict: `regressed`/`improved` when all comparable endpoints agree,
+  `mixed` when both improvement and regression signals exist, `unchanged`
+  when comparable and no material signal, otherwise `inconclusive`.
+- Environment/service/platform/sampling/truncation mismatches and small
+  request samples are returned as warnings/notes; each endpoint includes
+  human-readable `evidence` strings.
+
+```bash
+planguard runtime compare before.json after.json
+planguard runtime compare stored:before stored:after --format json -o comparison.json
+planguard runtime compare before.json after.json --fail-on-regression   # exits 10 when regressed/mixed
+```
+
+Errors: unreadable/invalid capture files, missing/invalid `stored:LABEL`
+references and unknown labels exit `2`; metadata-store failures exit `8`;
+invalid option values are rejected by Click with exit `2`. JSON output stays
+valid when `--save-label` is used (the save confirmation goes to stderr).
+
+---
+
 ## `planguard doctor`
 
 Check configuration, database connectivity, extensions (`pg_stat_statements`,
@@ -887,5 +984,5 @@ Print the PlanGuard version (`planguard --version` / `-V` also works).
 | `6` | Benchmark error |
 | `7` | Isolation error (scratch database / Docker) |
 | `8` | Metadata store error |
-| `10` | Performance gate/check/verify failed or schema drift detected (`RegressionDetected`) |
+| `10` | Performance gate/check/verify failed, schema drift detected or runtime comparison regressed (`RegressionDetected`) |
 | `130` | Interrupted (Ctrl-C) |

@@ -141,6 +141,17 @@ ci:
   publish_check: true                # publish the Check run (GitHub) / commit status (GitLab)
   publish_comment: true              # publish/update the PR/MR summary comment or note
   changed_queries_only: true         # check benchmarks only affected queries when true
+
+runtime:                             # optional; defaults shown, existing configs load unchanged
+  service: app                       # service label stored in captures
+  environment: local                 # environment label stored in captures
+  sample_rate: 1.0                   # request-level sampling probability (0.0-1.0)
+  max_events: 10000                  # bound events recorded in one capture
+  max_requests: 1000                 # bound request scopes recorded in one capture
+  capture_source: false              # opt-in relative source file/line capture for queries
+  min_repetitions: 5                 # executions per request before N+1 classification (>= 2)
+  min_distinct_bindings: 2           # distinct binding tokens required for N+1 (>= 2)
+  min_requests_for_comparison: 3     # requests required on both sides for timing comparison (>= 1)
 ```
 
 Unknown keys are rejected with a configuration error (exit code `2`), which
@@ -314,6 +325,33 @@ PlanGuard creates the throw-away database on the same server.
 | `none` | never (reports and verdict are still produced). |
 | `warning` | any finding classified `regression` or `error` has severity `warning` or `critical`. |
 | `critical` | any finding classified `regression` or `error` has severity `critical`. |
+
+### `runtime`
+
+Optional section controlling runtime capture defaults and N+1 analysis. All
+keys have defaults; omitting the section or running against a 0.4.0 config is
+fully compatible. A capture is produced by application code using
+`planguard.runtime` (see [docs/architecture.md](architecture.md#stage-5-additions-050))
+and is analyzed/compared offline by `planguard runtime analyze` / `compare`.
+
+| Key | Default | Effect |
+|---|---|---|
+| `service` | `app` | Service label written to capture metadata and shown in reports. |
+| `environment` | `local` | Environment label; mismatches between compared captures produce a warning. |
+| `sample_rate` | `1.0` | Probability in `[0, 1]` that a request scope is recorded. Sampled captures report observed counts only and carry a sampling note. |
+| `max_events` | `10000` | Maximum query events per capture. Overflow sets `truncated`, increments dropped counters and adds an analysis note. |
+| `max_requests` | `1000` | Maximum request scopes (or unscoped single-query records) per capture. |
+| `capture_source` | `false` | When `true`, records best-effort relative source file/line/function per query (off for overhead/path privacy). `capture_source` passed to `RuntimeRecorder` takes precedence in code. |
+| `min_repetitions` | `5` | Minimum executions of one query shape within a single request to be an N+1 candidate (`>= 2`). CLI `runtime analyze --min-repetitions` overrides. |
+| `min_distinct_bindings` | `2` | Minimum distinct opaque binding tokens within a request; fewer are classified `repeated_constant` (`>= 2`). CLI `--min-distinct-bindings` overrides. |
+| `min_requests_for_comparison` | `3` | Minimum observed requests on **both** sides before DB-time or request-latency signals are compared. CLI `runtime compare --min-requests` overrides. |
+
+Capture bounds and N+1 thresholds are policy choices; tune them for the
+workload. `runtime analyze` thresholds are read from config unless overridden
+on the command line. `runtime compare` uses `thresholds.latency_pct` as the
+timing materiality threshold (in addition to the minimum request count). The
+runtime section does not affect benchmarks, baselines, gates or existing
+commands.
 
 ---
 

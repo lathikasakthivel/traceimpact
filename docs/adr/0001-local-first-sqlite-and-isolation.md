@@ -1,6 +1,6 @@
 # 0001 — Local-first defaults, SQLite metadata store and explicit isolation modes
 
-Status: Accepted (Stage 1; reaffirmed through 0.4.0)
+Status: Accepted (Stage 1; reaffirmed through 0.5.0)
 
 ## Context
 

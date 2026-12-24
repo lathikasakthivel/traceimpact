@@ -1,4 +1,4 @@
-# PlanGuard e-commerce demo (Stage 4)
+# PlanGuard e-commerce demo (Stage 4/5)
 
 A deterministic, realistic PostgreSQL e-commerce workload for exercising the
 PlanGuard workflow end to end on one server:
@@ -7,8 +7,9 @@ PlanGuard workflow end to end on one server:
 - foreign keys, unique checks, composite indexes, a GIN trigram index
 - raw SQL in `repository.py` **and** tagged SQLAlchemy ORM query-builder chains
 - deliberate inefficiencies: missing composite indexes, join keys without
-  indexes, leading-wildcard search, deep `OFFSET` pagination and an N+1 ORM
-  pattern
+  indexes, leading-wildcard search, deep `OFFSET` pagination and a deliberate
+  N+1 ORM loop, plus a batched ORM variant (`customer_orders_batched`) for
+  runtime before/after comparison
 - a performance-impacting migration (`002_regression.sql`) and its corrected
   migration (`003_fix.sql`)
 
@@ -28,7 +29,8 @@ interactive inspection or live-drift demonstrations and creates a dedicated
 | `seed.py` | Deterministic dataset generator (`PLANGUARD_DATABASE_URL` / `PLANGUARD_DATASET_SIZE` when called by PlanGuard) |
 | `queries.sql` | 7 benchmark queries with parameter sweeps (12 measured variants) |
 | `models.py` | SQLAlchemy models (SQLAlchemy optional; static extraction does not import it) |
-| `repository.py` | Raw SQL repository + ORM repository with qid tags, inefficiencies and an N+1 loop |
+| `repository.py` | Raw SQL repository + ORM repository with qid tags, inefficiencies, an N+1 loop and a batched ORM fix variant |
+| `scripts/runtime_demo.py` | Stage 5 runtime demo: instruments the SQLAlchemy engine, captures the N+1 loop and batched variant, analyzes and compares them |
 | `planguard.yml` | Healthy/fixed config: migrations 001-003, `scratch` isolation, `standard` profile (40 iterations / 8 warmup) |
 | `planguard-regression.yml` | Regression config: migrations 001-002 (`003_fix.sql` excluded), gates on `warning` |
 | `scripts/setup_demo_db.py` | Optional helper to create/seed a standalone demo database (`planguard_*` only) |
@@ -69,9 +71,11 @@ planguard scan --dir . --check-db
 `scan` is read-only. It discovers `queries.sql` (7 queries), 21 embedded SQL
 statements across the demo (including 14 raw SQL + ORM builder sites in
 `repository.py`, plus seed/setup SQL), the three migrations and `seed.py`. `repository.py` includes an ORM N+1 loop
-(`ORMRepository.customer_orders_n_plus_one`); PlanGuard statically extracts the
-outer and inner ORM statements, but this version does **not** automatically
-count loop iterations or benchmark the N+1 execution itself.
+(`ORMRepository.customer_orders_n_plus_one`) and a batched variant
+(`ORMRepository.customer_orders_batched`). Static extraction only sees the
+outer and inner ORM statements; Stage 5's opt-in runtime instrumentation
+(step 7 below) observes the real executions, counts loop repetitions per
+request and quantifies the redundant work.
 
 The seed is deterministic (`random.Random(20241223)` / fixed names/prices):
 default `4000` orders produces 125 customers, 125 products, ~9.8k order items,
@@ -218,7 +222,83 @@ indexes from `002_regression.sql`. `drift` only reads catalog metadata; the
 standalone database is not modified. Re-running `setup_demo_db.py --recreate`
 without `--exclude-fix` brings it to the healthy schema.
 
-## 7. Reports and metadata
+## 7. Runtime N+1 capture, fix and comparison (Stage 5)
+
+This step runs the real SQLAlchemy ORM repository against a standalone seeded
+database (not scratch isolation) so the application-style instrumentation can
+be exercised end to end:
+
+```bash
+python scripts/setup_demo_db.py --recreate --orders 1000
+# Use the printed DEMO_DATABASE_URL (or pass --dsn directly):
+python scripts/runtime_demo.py --dsn postgresql://postgres@localhost:5432/planguard_ecommerce_demo --requests 5
+```
+
+`runtime_demo.py`:
+
+- warms both code paths outside capture, then runs `customer_orders_n_plus_one`
+  and `customer_orders_batched` for 5 requests each (GET
+  `/api/customers/{id}/orders`) with `RuntimeRecorder` and
+  `instrument_sqlalchemy` attached to the engine;
+- writes privacy-preserving capture files to `reports/runtime/before.json` and
+  `reports/runtime/after.json` (normalised SQL only, no parameter values);
+- analyzes both captures and compares them endpoint-by-endpoint;
+- prints a structural check (PASS requires ≥ 2 N+1 findings before, 0 after
+  and fewer queries per request after) and exits non-zero if it fails. Add
+  `--fail-on-non-improvement` to exit `10` unless the overall verdict is
+  `improved` (timing noise on a laptop can make that flaky).
+
+The script selects a deterministic customer with the most orders by default
+(with 1000 seeded orders this is customer 2 with 166 orders, page limit 20).
+On Windows 11, Python 3.13.1, PostgreSQL 16.11, 5 requests per capture, the
+local measured run was:
+
+| Signal | Before (`customer_orders_n_plus_one`) | After (`customer_orders_batched`) |
+|---|---|---|
+| Queries per request | 41.00 | 3.00 |
+| N+1 findings | 2 | 0 |
+| Redundant executions | 190 | 0 |
+| N+1 occurrences | 10 | 0 |
+| Redundant observed DB time | 201.681 ms | 0.000 ms |
+| Observed request latency median | 278.385 ms | 35.132 ms |
+| Observed request latency p95 | 343.956 ms | 39.258 ms |
+| Observed DB time per request | 43.935 ms | 4.282 ms |
+
+The comparison reported verdict `improved` with evidence including
+`queries/request 41.00 -> 3.00 (-92.7%) [material]`,
+`DB time/request 43.935 -> 4.282 ms (-90.2%)` and
+`N+1 occurrences 10 -> 0`, and the structural check printed PASS. Query
+counts, findings and occurrences are deterministic for a fixed seed/request
+count; the millisecond timings are illustrative local measurements and vary
+between runs and machines (an earlier local run measured e.g. 344.933 ms →
+41.195 ms request-latency median with the same structure). They are never
+assumed by the analysis — they are printed as measured.
+
+The captures can also be analyzed/compared offline through the new CLI (these
+commands do not connect to a database):
+
+```bash
+planguard runtime analyze reports/runtime/before.json
+planguard runtime analyze reports/runtime/before.json --save-label before
+planguard runtime compare reports/runtime/before.json reports/runtime/after.json
+planguard runtime compare stored:before reports/runtime/after.json --format json
+```
+
+Interpretation notes:
+
+- `nplusone_findings` contains only `n_plus_one` candidates (executed at least
+  `min_repetitions` times per request with varied opaque binding tokens and
+  consistent `SELECT`/source evidence); constant repeats, sub-threshold
+  repeats, batched calls and low-variation repeats are classified separately
+  and never counted as N+1.
+- `redundant_db_time_ms` treats one execution per request as inherent and
+  counts the remaining observed client-side execution time; it is a relative
+  attribution signal, not a server plan measurement.
+- `customer_orders_batched` uses SQLAlchemy `selectinload` for order items and
+  payments, replacing the per-order queries with a small fixed set of
+  batched queries.
+
+## 8. Reports and metadata
 
 All state lives in `demo/ecommerce/.planguard/planguard.db` (SQLite) and
 reports under `demo/ecommerce/reports/` (both gitignored). Useful commands:
@@ -256,7 +336,16 @@ On Windows 11, Python 3.13.1, PostgreSQL 16.11 (throwaway local cluster):
 - `code map` mapped 7/7 queries to `repository.py` (raw and ORM locations);
   static ORM extraction reconstructed representative SQL for the SQLAlchemy
   chains. Exact timings are hardware-dependent and are not asserted here.
+- Stage 5: `scripts/runtime_demo.py --requests 5` against the seeded
+  `planguard_ecommerce_demo` database on PostgreSQL 16.11 recorded the before/
+  after measurements in step 7 (structural check PASS, comparison verdict
+  `improved`); `runtime analyze` and `runtime compare` were exercised on the
+  captures and stored labels via unit tests and local runs.
 
 Not verified in this demo: Docker isolation (daemon unavailable locally),
 HypoPG verification (extension not installed), live GitHub/GitLab publishing
-(no tokens/CI runner), and automatic N+1 detection (not implemented in 0.4.0).
+(no tokens/CI runner), and runtime capture in a production-like concurrent
+application. Runtime instrumentation is validated for Python (SQLAlchemy
+2.0.38, psycopg2 DB-API and optional Django 6.0.11); EF Core/Npgsql runtime
+instrumentation, OpenTelemetry import/export, distributed traces and captured-
+parameter workload replay are not implemented in 0.5.0.

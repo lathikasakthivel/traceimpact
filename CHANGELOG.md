@@ -4,6 +4,107 @@ All notable changes to PlanGuard are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-24
+
+Stage 5: application performance intelligence. PlanGuard now observes real
+application request execution through opt-in Python instrumentation, detects
+and quantifies N+1 query patterns from observed repeated queries with varying
+bindings, maps queries to observed endpoints, correlates request and database
+time, and compares before/after runtime captures with structural and timing
+evidence. Research and feasibility assessments precede the implementation.
+Final end-to-end acceptance testing and production-readiness sign-off remain
+pending.
+
+### Added
+
+- **Runtime observation (`planguard.runtime`):** `RuntimeRecorder` with
+  `contextvars` request scopes, bounded per-capture requests/events,
+  request-level sampling, opt-in source capture, failure isolation and
+  per-capture random keyed binding tokens (HMAC-SHA256, truncated 16 hex).
+  SQL is stored normalised only; parameter values, error messages, query
+  strings and credentials are never stored.
+- **Integrations:** SQLAlchemy engine instrumentation
+  (`instrument_sqlalchemy`, `before_cursor_execute`/`after_cursor_execute`/
+  `handle_error`, returns unsubscribe), PEP 249 connection/cursor proxy
+  (`instrument_connection`), Django `execute_wrapper` helper
+  (`django_execute_wrapper`, `django_instrumentation`), WSGI/ASGI middleware
+  (`RuntimeMiddleware`, `ASGIRuntimeMiddleware`) and the generic
+  `recorder.request(...)` scope. Optional frameworks are imported lazily and
+  remain application dependencies.
+- **Runtime analysis (`analyze_capture`):** request/endpoint summaries,
+  query/endpoint map (`observed` vs `unattributed`), request/DB correlation,
+  repeated-pattern classification (`batched`, `below_threshold`,
+  `repeated_constant`, `inconclusive_repeat`, `n_plus_one` with
+  high/medium/low confidence) and N+1 quantification (occurrences, redundant
+  executions, redundant observed DB time, share of DB time, evidence, reasons).
+- **Before/after comparison (`compare_captures`):** endpoint-level verdicts
+  (`improved`, `regressed`, `mixed`, `unchanged`, `inconclusive`,
+  `not_comparable`) from structural changes (queries/request, N+1
+  occurrences) and timing changes (DB time/request, request-latency
+  median/p95) only when both captures meet `min_requests`; environment,
+  service, platform, sampling, truncation and small-sample warnings.
+- **CLI:** new `planguard runtime` group with `runtime analyze` (file or
+  `stored:LABEL`/`--stored`, `--save-label`, `--format`, `-o`,
+  `--min-repetitions`, `--min-distinct-bindings`) and `runtime compare`
+  (files or `stored:LABEL`, `--min-requests`, `--format`, `-o`,
+  `--fail-on-regression` exiting `10` on `regressed`/`mixed`).
+- **Storage:** additive `runtime_captures` SQLite table created with
+  `CREATE TABLE IF NOT EXISTS` on store open; `save_runtime_capture`,
+  `get_runtime_capture`, `get_runtime_capture_by_label`,
+  `get_runtime_analysis`, `list_runtime_captures`, `delete_runtime_capture`,
+  `runtime_stats`. Existing 0.4.0 databases and `stats()` shape unchanged.
+- **Config:** optional `runtime` config section (`service`, `environment`,
+  `sample_rate`, `max_events`, `max_requests`, `capture_source`,
+  `min_repetitions`, `min_distinct_bindings`,
+  `min_requests_for_comparison`); existing configs load unchanged.
+- **Shared literal redaction:** hardened SQL literal redaction in
+  `planguard.sql.parser` (`redact_sql_literal`) now covers dollar-quoted,
+  prefixed (`E''`, `B''`, `X''`, `U&''`, `N''`), standard strings, numbers and
+  placeholders, and is shared with runtime normalization; parser fallback
+  handles nested block comments, line comments and unterminated literals.
+- **Demo:** `demo/ecommerce/scripts/runtime_demo.py` and
+  `ORMRepository.customer_orders_batched` (selectin-loaded batched variant)
+  demonstrating real SQLAlchemy runtime N+1 capture, analysis, fix and
+  comparison on the seeded demo database.
+- **Documentation:** `docs/research/stage-5-competitive-analysis.md`,
+  `docs/research/stage-5-technical-feasibility.md`,
+  `docs/stage-5-implementation-report.md`, `docs/security.md`,
+  `docs/adr/0006-runtime-capture-and-analysis.md`; updated README, CLI,
+  configuration, architecture, development, ORM support, project status and
+  demo runbook.
+- **Tests:** unit suites for runtime recorder/models, analyzer, comparison,
+  capture I/O, storage, integrations and CLI (`test_runtime_*.py`), extended
+  demo consistency tests and live PostgreSQL integration tests for DB-API,
+  SQLAlchemy and optional Django instrumentation.
+
+### Changed
+
+- Version metadata to `0.5.0`.
+- Parser literal redaction supports more literal/comment forms and shares the
+  implementation with runtime SQL normalization.
+- `demo/ecommerce/repository.py` adds the batched ORM method alongside the
+  deliberate N+1 loop.
+
+### Fixed
+
+- DB-API proxy no longer records a bogus parameter binding when a cursor is
+  executed without parameters (or via `executemany`) — bindings are recorded
+  as `None` / zero in that case.
+
+### Deferred / unverified
+
+- Production proxy/packet capture, captured-parameter workload replay,
+  automatic SQL/ORM patch generation, static endpoint/call-graph inference,
+  OpenTelemetry import/export, EF Core/Npgsql runtime instrumentation,
+  multi-service dependency graphs, automatic bisection and per-pattern N+1
+  allow-lists are not implemented.
+- Docker isolation, HypoPG paths, live GitHub/GitLab publishing, GitHub-hosted
+  CI workflows, PyPI trusted publishing, non-Windows/non-Python-3.13 runs and
+  PostgreSQL 13–15 remain unverified in this environment and stay in the
+  deferred acceptance checklist.
+- Runtime capture has no automatic retention/pruning; captures are metadata
+  artifacts and must be handled as internal data.
+
 ## [0.4.0] - 2026-12-23
 
 Stage 4: realistic ORM validation and conservative extraction, advanced
@@ -312,7 +413,9 @@ validated; final end-to-end acceptance testing pending.
   attribution, CLI, API) and live PostgreSQL integration suite.
 - **License:** MIT.
 
-[Unreleased]: https://github.com/planguard/planguard/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/planguard/planguard/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/planguard/planguard/releases/tag/v0.5.0
+[0.4.0]: https://github.com/planguard/planguard/releases/tag/v0.4.0
 [0.3.0]: https://github.com/planguard/planguard/releases/tag/v0.3.0
 [0.2.0]: https://github.com/planguard/planguard/releases/tag/v0.2.0
 [0.1.0]: https://github.com/planguard/planguard/releases/tag/v0.1.0

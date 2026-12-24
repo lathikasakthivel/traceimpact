@@ -1,7 +1,7 @@
 # Project status
 
-**Version:** `0.4.0` (alpha)
-**State:** Stage 4 implementation and internal validation complete; **final
+**Version:** `0.5.0` (alpha)
+**State:** Stage 5 implementation and internal validation complete; **final
 end-to-end acceptance testing and production-readiness sign-off are pending**.
 
 This document is the honest inventory of what is implemented, what is
@@ -10,10 +10,36 @@ checklist for the final testing phase. Nothing in this repository should be
 read as a production-readiness claim until the handoff checklist at the end
 has been executed and signed off.
 
-0.4.0 adds Stage 4 on top of the 0.3.0 Stage 3 base. The 0.1.0 core and 0.2.0
-Stage 2 and 0.3.0 Stage 3 features (discovery, impact, verification, PR-aware
-`check`, GitHub Checks/PR comment, drift/replay, composition, locks/throughput,
-GitLab, models and packaging/release automation) remain.
+0.5.0 adds Stage 5 "application performance intelligence" on top of 0.4.0:
+opt-in Python runtime capture, observed query-to-endpoint attribution,
+evidence-graded N+1 detection/quantification, request/DB correlation,
+before/after capture comparison, additive SQLite runtime storage and
+`runtime analyze` / `runtime compare` commands. All 0.4.0 and earlier features
+remain and existing configs/stores/CLI commands are unchanged.
+
+## Stage 5 (0.5.0) summary
+
+| Area | Delivered | Evidence status |
+|---|---|---|
+| Runtime observation | `RuntimeRecorder` with `contextvars` request scopes, bounds (`max_events`, `max_requests`), request-level sampling, opt-in source capture and failure isolation; normalised SQL only, no parameter values/error messages/query strings/credentials; per-capture random HMAC-SHA256 binding tokens (never exported) | Unit-tested (`test_runtime_recorder.py`); live PostgreSQL 16.11 integration via DB-API and SQLAlchemy instrumentation (`test_stage5_postgres.py`). Client-side timings, not server plans |
+| Integrations | SQLAlchemy engine cursor events (`instrument_sqlalchemy` → unsubscribe), PEP 249 connection/cursor proxy (`instrument_connection`), Django `connection.execute_wrapper` helper (`django_execute_wrapper`/`django_instrumentation`), WSGI `RuntimeMiddleware` and ASGI `ASGIRuntimeMiddleware`, explicit `recorder.request(...)` scope; lazy optional imports, no new dependencies | Unit-tested with fakes (`test_runtime_integrations.py`); live psycopg2 + SQLAlchemy 2.0.38 integration and optional live Django 6.0.11 run locally. Native EF Core/Npgsql runtime hooks deferred |
+| Runtime analysis | Query-shape grouping by `shape_key` (IN-list cardinality collapsed), classification `batched` / `below_threshold` / `repeated_constant` / `inconclusive_repeat` / `n_plus_one` with high/medium/low confidence; `nplusone_findings` only `n_plus_one`; redundant executions/time quantification; observed endpoint/query map and request/DB correlation with caveats; sampling/truncation notes | Unit-tested (`test_runtime_analyzer.py`) and live integration; heuristic thresholds configurable (`runtime.min_repetitions`, `min_distinct_bindings`), no per-pattern allow-list yet |
+| Capture comparison | Endpoint-by-endpoint verdicts (`improved`, `regressed`, `mixed`, `unchanged`, `inconclusive`, `not_comparable`); structural signals from observed counts; timing signals only with sufficient requests on both sides; environment/sampling/truncation/small-sample warnings and evidence strings | Unit-tested (`test_runtime_compare.py`); live SQLAlchemy before/after comparison locally. Timings are observed client-side values |
+| Storage and CLI | Additive `runtime_captures` table (`CREATE TABLE IF NOT EXISTS`, unchanged `stats()` shape) with save/get/list/delete/analysis methods and `runtime_stats()`; `planguard runtime analyze` / `compare` with `stored:LABEL` resolution, JSON/terminal output, file output and `--fail-on-regression` exit `10`; `runtime` config section with defaults | Unit-tested (`test_runtime_storage.py`, `test_runtime_capture.py`, `test_runtime_cli.py`); existing 0.4.0 configs/databases/CLI tests remain passing |
+| Demo | `demo/ecommerce/scripts/runtime_demo.py` captures the SQLAlchemy N+1 loop (`customer_orders_n_plus_one`) vs batched fix (`customer_orders_batched`) on the seeded demo DB, analyzes and compares them | Executed locally on PostgreSQL 16.11 (5 requests/capture): 41.00 → 3.00 queries/request, 2 → 0 N+1 findings, 10 → 0 occurrences, 190 → 0 redundant executions, 227.300 → 0.000 ms redundant DB time, verdict `improved`, structural check PASS. Timings illustrative local values |
+| Research and docs | `docs/research/stage-5-competitive-analysis.md`, `docs/research/stage-5-technical-feasibility.md`, `docs/stage-5-implementation-report.md`, `docs/security.md`, `docs/adr/0006-runtime-capture-and-analysis.md`; updated README, architecture, CLI, configuration, ORM support, development, demo runbook | Public documentation review only; no head-to-head benchmark or "first/only" claim |
+| Security tests | Supplied secret/parameter values and exception messages absent from capture/analysis JSON; literal redaction covers standard/prefixed/dollar-quoted literals, comments, casts and placeholders; binding tokens differ for varying values and are not reversible without the secret; recorder failures never propagate | Unit-tested (`test_runtime_recorder.py`, `test_runtime_analyzer.py`, `test_sql_parser.py` updates) and checked in live integration tests |
+
+Stage 5 known limitations: N+1 classification is heuristic and may flag
+legitimate per-item loops/retries unless thresholds are tuned; runtime capture
+is Python-only and opt-in; observations are client-observed timings
+(correlation, not causation; concurrent queries can overlap); captures are
+metadata artifacts (route names, optional source paths) with no automatic
+retention/pruning; static endpoint inference, production-traffic replay with
+captured parameters, auto-fix SQL generation, OpenTelemetry import/export, EF
+Core/Npgsql runtime hooks and distributed traces are deferred. Docker, HypoPG,
+live GitHub/GitLab publishing, GitHub-hosted CI and PyPI trusted publishing
+remain unverified locally and require the deferred acceptance testing phase.
 
 ## Stage 4 (0.4.0) summary
 
@@ -23,20 +49,21 @@ GitLab, models and packaging/release automation) remain.
 | PostgreSQL schema modeling | Catalog/parser/introspection extended for complex `CREATE/ALTER`, composite/partial/expression/covering indexes, FKs/constraints, generated columns, partitioned tables, views/materialized views, sequences/dependencies; identifier rewrites on renames (predicates/expressions/includes/constraints/generated expressions, skipping literals); catalog `notes` for unsupported/dynamic SQL; confirmed vs. inferred dependency columns + parse status; drift normalization and notes; realistic migration history fixtures under `tests/fixtures/migrations/history/` | Unit-tested (`test_schema_modeling.py`, `test_sql_dependencies.py`, `test_impact.py`, `test_schema_drift.py`); live PostgreSQL 16.11 integration in `test_stage4_postgres.py`. Procedural/dynamic SQL annotated, not expanded; migrations never auto-executed against external targets |
 | Benchmark reproducibility | Named profiles (`quick` 5/1, `standard` 20/3, `thorough` 50/10; CLI > profile > config), `cache_mode` `warm`/`cold` (`DISCARD ALL`, session-cold only), environment metadata per run, noise/CV, sample sufficiency, bootstrap CI, plan-vs-timing separation, environment comparability checks | Unit-tested (`test_reproducibility.py`); local PostgreSQL 16.11 integration for metadata and cache-mode comparability. Shared-buffer/OS-cache coldness not claimed |
 | Onboarding | PostgreSQL URL validation/normalization + password masking, connection failure hints, platform-aware `init` next steps (PowerShell vs POSIX), expanded `doctor` diagnostics; install quick-start path | Unit-tested (`test_onboarding.py`); `doctor`/`init` exercised locally on Windows. First PyPI publish still pending |
-| E-commerce demo | `demo/ecommerce/` with six related tables, FKs/checks, base/regression/fix migrations, deterministic `seed.py`, `queries.sql` (7 queries / 12 measured variants), raw SQL + SQLAlchemy ORM repository with deliberate inefficiencies and N+1 example, healthy/regression configs, optional `setup_demo_db.py`, runbook | Unit-tested static consistency (`test_demo_ecommerce.py`); executed locally in scratch isolation against PostgreSQL 16.11. N+1 loop is illustrative, not automatically quantified |
+| E-commerce demo | `demo/ecommerce/` with six related tables, FKs/checks, base/regression/fix migrations, deterministic `seed.py`, `queries.sql` (7 queries / 12 measured variants), raw SQL + SQLAlchemy ORM repository with deliberate inefficiencies and N+1 example, healthy/regression configs, optional `setup_demo_db.py`, runbook | Unit-tested static consistency (`test_demo_ecommerce.py`); executed locally in scratch isolation against PostgreSQL 16.11. The deliberate N+1 loop was illustrative in Stage 4; Stage 5 adds runtime capture/quantification (`runtime_demo.py`) |
 | Contributor experience | `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue/PR templates, ADRs under `docs/adr/`, architecture/development docs, contributor roadmap and good-first-issues, competitive analysis update | Documentation review complete |
 | Competitive analysis | Evidence-based comparison in `docs/research/stage-4-competitive-analysis.md` covering pgMustard, pganalyze, PoWA, RegreSQL, QueryDrift, HypoPG and migration/benchmark tooling | Public documentation review only; no head-to-head benchmark or "first/only" claim |
 
-Stage 4 known limitations are listed in the handoff summary and extend the
-existing sections below: ORM reconstruction is representative and limited to
-Python/C#; procedural/dynamic SQL is annotated rather than expanded; cold cache
-is session-only; N+1 loops are not automatically detected; Docker, HypoPG,
-live GitHub/GitLab publishing, GitHub-hosted CI and PyPI trusted publishing
-remain unverified locally and require the deferred acceptance testing phase.
+Stage 4 known limitations extend the existing sections below: ORM
+reconstruction is representative and limited to Python/C#; procedural/dynamic
+SQL is annotated rather than expanded; cold cache is session-only; Stage 4 did
+not automatically detect N+1 loops (Stage 5 adds opt-in runtime detection for
+Python applications); Docker, HypoPG, live GitHub/GitLab publishing,
+GitHub-hosted CI and PyPI trusted publishing remain unverified locally and
+require the deferred acceptance testing phase.
 
 Sections 1–4 below retain the Stage 3 (0.3.0) inventory and deferred checklist
-for historical detail; Stage 4 additions above take precedence where they
-extend those lists.
+for historical detail; Stage 5 and Stage 4 summaries above take precedence
+where they extend those lists.
 
 ---
 
@@ -200,19 +227,20 @@ with documented limitations.
 
 | Feature | Status | Notes |
 |---|---|---|
-| CLI commands: `init`, `scan`, `analyze`, `benchmark`, `compare`, `gate`, `check`, `impact analyze/list/show/candidates/compose/delete`, `drift`, `verify`, `report`, `baseline list/save/show/delete/export/import`, `index recommend/test`, `workload profile/replay`, `code extract/map`, `doctor`, `serve`, `version` | Done | `--config` is a per-command option; `python -m planguard` is an equivalent entry point. |
+| CLI commands: `init`, `scan`, `analyze`, `benchmark`, `compare`, `gate`, `check`, `impact analyze/list/show/candidates/compose/delete`, `drift`, `verify`, `report`, `baseline list/save/show/delete/export/import`, `index recommend/test`, `workload profile/replay`, `code extract/map`, `runtime analyze/compare`, `doctor`, `serve`, `version` | Done | `--config` is a per-command option; `python -m planguard` is an equivalent entry point. `runtime compare --fail-on-regression` exits `10`. |
 | Demo project (schema, regression + fix migrations, seed, queries, app, two configs, reports) | Done | Verified locally against PostgreSQL 16.11; includes Stage 2 scan/impact/verify/check walkthrough and Stage 3 compose/drift/composed-verify walkthrough in `docs/demo.md`. |
 | Documentation set (`README.md`, `docs/*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `ROADMAP.md`) | Done | Updated for 0.3.0/Stage 3 (drift, composition, locks/throughput, GitLab, ORM/C#, packaging/release). |
 | Packaging and release automation | Done (not yet run on GitHub/PyPI) | Dynamic version from `planguard.version` (`0.3.0`), PEP 639 license metadata, templates/LICENSE in the wheel, `python -m planguard`, `twine check`-clean sdist/wheel validated locally, clean-venv wheel+sdist install smoke tests pass; `.github/workflows/release.yml` implements tag/version assertion, build/content checks, clean-install matrix (Ubuntu/Windows/macOS × Python 3.10/3.13), PyPI trusted publishing and optional GitHub release. |
-| Unit test suite | Done | 497 tests passing at Stage 3; Stage 4 adds `test_schema_modeling.py`, `test_reproducibility.py`, `test_orm_validation.py`, `test_onboarding.py`, `test_demo_ecommerce.py` (see Stage 4 handoff for the final count). |
-| Integration test suites (`tests/integration/test_postgres.py`, `test_stage2_postgres.py`, `test_stage3_postgres.py`, `test_stage4_postgres.py`) | Done | Stage 3 suite: 4 passed against local PostgreSQL 16.11; Stage 4 suite: 2 passed locally (advanced schema introspection/drift and benchmark environment/cache metadata). Stage 1/2 integration suites pass with 1 environment-dependent skip (HypoPG unavailable). |
+| Unit test suite | Done | Updated for Stage 5; runtime recorder/analyzer/compare/capture/storage/integrations/CLI tests added. See `docs/stage-5-implementation-report.md` for exact counts and skipped tests (environment-dependent). |
+| Integration test suites (`tests/integration/test_postgres.py`, `test_stage2_postgres.py`, `test_stage3_postgres.py`, `test_stage4_postgres.py`, `test_stage5_postgres.py`) | Done | Stage 5 suite: live PostgreSQL 16.11 DB-API psycopg2 proxy, SQLAlchemy 2.0.38 before/after N+1 comparison, and optional live Django 6.0.11 execute wrapper run locally. Stage 1/2 suites include 1 environment-dependent skip (HypoPG unavailable); exact run counts in `docs/stage-5-implementation-report.md`. |
 
 ---
 
 ## 2. Deferred / not implemented
 
-These are intentional boundaries of the 0.3.0 scope, not hidden gaps. The
-architecture leaves room for each.
+These are intentional boundaries carried forward from earlier stages (updated
+for Stage 4/5 where noted), not hidden gaps. The architecture leaves room for
+each.
 
 | Area | Deferred item | Rationale / current state |
 |---|---|---|
@@ -236,6 +264,10 @@ architecture leaves room for each.
 | Packaging | First PyPI publish, signed wheels, Docker image, standalone binaries | Release workflow (`release.yml`, trusted publishing) and clean-install smoke matrix are implemented and locally validated but have not yet run from a `v*` tag. Install from source checkout or git URL until the first release is published. |
 | Baseline management | Garbage collection / retention policy | `baseline delete` by id or label only; impact delete removes its candidates/verifications. |
 | Notifications | Slack/webhook/email alerts | Out of scope for a local-first tool; use CI artifacts/summaries. |
+| Runtime intelligence | Production proxy/packet capture, captured-parameter workload replay, automatic SQL/ORM patch generation, static endpoint/call-graph inference | Runtime capture is opt-in in-process Python instrumentation; captured parameters are never stored (only opaque binding tokens), so replay with captured bindings is not possible; endpoints are observed only; users fix code themselves. |
+| Runtime intelligence | EF Core/Npgsql runtime hooks, OpenTelemetry trace import/export, distributed/multi-service traces, shared runtime store | 0.5.0 covers single-process Python observation and local JSON/SQLite storage; the capture JSON contract leaves room for future import/export. |
+| Runtime intelligence | Per-pattern N+1 allow-list, automatic retention/pruning, production overhead benchmark | Thresholds (`min_repetitions`, `min_distinct_bindings`) are configurable; classification remains heuristic; captures are bounded but manually pruned; overhead is not claimed or measured under production load. |
+| Regression analysis | Runtime-capture trends across many commits, automatic bisection | `runtime compare` compares two captures; historical trend views and commit bisection remain future work. |
 
 ---
 
@@ -275,58 +307,79 @@ Ordered roughly by impact on users and on the testing phase.
    sdist/wheel build, `twine check`, wheel content/entry-point checks and
    clean-venv install smoke tests were run locally; trusted publishing needs a
    configured PyPI trusted publisher and a real `v*` tag (use TestPyPI first).
-9. **ORM/C# extraction is static and unit-tested only.** There are no
-   live-framework integration tests (SQLAlchemy/Django/EF Core runtime query
-   capture vs reconstructed SQL); reconstructed SQL is representative and
-   fingerprint matching depends on matching the benchmark SQL's shape.
+9. **ORM/C# static extraction is unit-tested only.** Stage 5 adds live Python
+   runtime integration tests (SQLAlchemy 2.0.38, psycopg2 DB-API and optional
+   Django 6.0.11) for *executed* queries, but static ORM/C# reconstruction
+   itself has no live-framework end-to-end test for EF Core; reconstructed SQL
+   is representative and fingerprint matching depends on matching the
+   benchmark SQL's shape.
+10. **Runtime capture is Python-only and heuristic.** SQLAlchemy, PEP 249
+    proxies, Django `execute_wrapper`, WSGI/ASGI middleware and explicit scopes
+    are supported; EF Core/Npgsql runtime hooks, async DB drivers with unusual
+    wrappers, multi-process workers and distributed traces are not. N+1
+    classification may label legitimate per-item loops, retries or polling as
+    N+1 unless thresholds are tuned; there is no per-pattern allow-list.
+11. **Runtime measurements are client-observed.** Query durations include
+    driver/network overhead around the execution call and are not server
+    `EXPLAIN` plans; concurrent queries in one request can overlap, so summed
+    DB time and DB-time share are relative attribution signals (correlation,
+    not causation). Request latency is compared only when durations were
+    observed on both sides and both captures meet `min_requests`.
+12. **Runtime captures are metadata artifacts.** Even with literal/parameter
+    redaction, captures contain normalised SQL shapes, observed route names,
+    service/environment labels and optional source paths when enabled. They
+    are written as local JSON with best-effort owner-only permissions on
+    POSIX, saved captures have no automatic retention/pruning, and they must
+    not be committed or shared without review. Overhead under production
+    traffic has not been benchmarked.
 
 ### Safety and correctness caveats
 
-10. **Transaction rollback does not undo everything.** Benchmarks and
+13. **Transaction rollback does not undo everything.** Benchmarks and
    `EXPLAIN ANALYZE` run inside a transaction that is rolled back, which
    protects tables from DML. It does **not** roll back sequence increments
    (`nextval`), `pg_notify`, advisory locks, large objects written outside the
    snapshot, or functions with external side effects (e.g. `dblink`, `COPY TO
    PROGRAM`, extensions that write files). Only benchmark read-only queries or
    side-effect-free functions against isolated databases.
-11. **`isolation.mode: none` with `benchmarks.setup_target: true` mutates the
+14. **`isolation.mode: none` with `benchmarks.setup_target: true` mutates the
    target database** (migrations + seed). This is explicit opt-in and
    documented, but there is no confirmation prompt.
-12. **`index test` and `verify --allow-external` in `mode: none` create a real
+15. **`index test` and `verify --allow-external` in `mode: none` create a real
    index on the target database** and drop it afterwards. If the process is
    killed between creation and drop, the index can remain. Prefer
    `scratch`/`docker`.
-13. **`verify --allow-external` is intentionally narrow.** It refuses to touch a
+16. **`verify --allow-external` is intentionally narrow.** It refuses to touch a
    non-isolated target without `--allow-external`; with it, only reversible
    `CREATE INDEX`/`ANALYZE` statements are accepted, `CREATE INDEX ... IF NOT
    EXISTS` is refused when the index already exists (to avoid dropping a
    pre-existing index), migrations/seed are not run on the external target, and
    created indexes are dropped afterwards. Destructive fixes (drops/type
    changes) are never applied externally.
-14. **`--write-sql` is executed as raw SQL without `:name` placeholder
+17. **`--write-sql` is executed as raw SQL without `:name` placeholder
     translation** and is measured in a rolled-back transaction; the same
-    non-transactional side-effect caveat as (6) applies. `verify` uses the same
+    non-transactional side-effect caveat as (13) applies. `verify` uses the same
     mechanism for write-cost measurement.
-15. **Scratch isolation requires `CREATEDB`** on the role connected to the
+18. **Scratch isolation requires `CREATEDB`** on the role connected to the
     maintenance database, and the maintenance database must be reachable on
     the same server. Managed PostgreSQL services that disallow `CREATE
     DATABASE` need `docker` or `none`.
-16. **`--no-isolation` does not imply read-only**: it skips migrations/seed
+19. **`--no-isolation` does not imply read-only**: it skips migrations/seed
     unless `setup_target: true`, but benchmarked SQL itself is still executed
     (and rolled back) against the target.
-17. **`verify` measures twice** (before and after the fix) in a freshly
+20. **`verify` measures twice** (before and after the fix) in a freshly
     prepared database, plus optional write/concurrency probes and the lock
     probe, so it is slower than a single benchmark. Concurrency probes measure
     latency and throughput at fixed workers (no open-loop arrival model,
     lock-wait breakdown or deadlock analysis).
-18. **Static lock/rewrite classification is heuristic and conservative**, not
+21. **Static lock/rewrite classification is heuristic and conservative**, not
     a planner. It estimates PostgreSQL lock modes, blocking and table rewrites
     from DDL statement patterns; the empirical isolated lock probe is the real
     contention signal. The probe is best-effort, uses a bounded lock timeout,
     runs only in isolated modes, and does not probe `ANALYZE` (`SHARE UPDATE
     EXCLUSIVE`). It does not model lock queues, long transaction chains or
     replica feedback.
-19. **Drift detection compares a modelled subset of the schema.** It covers
+22. **Drift detection compares a modelled subset of the schema.** It covers
     tables, columns, indexes, known constraint kinds and column type changes;
     it ignores live named constraints of unmodelled kinds (PostgreSQL-generated
     names would cause false positives). Live-only objects outside the selected
@@ -337,82 +390,82 @@ Ordered roughly by impact on users and on the testing phase.
 
 ### Measurement quality
 
-20. **Sub-millisecond queries are noisy on laptops and shared CI runners.**
+23. **Sub-millisecond queries are noisy on laptops and shared CI runners.**
     The demo's healthy config gates on `critical` for that reason. Default
     thresholds (`latency_pct: 20`, `p_value: 0.05`, `min_effect: 0.3`,
     `min_iterations_for_stats: 5`) are reasonable starting points, not
     universal defaults; calibrate per workload.
-21. **Severity starts from the p95 latency delta** even when statistics are
+24. **Severity starts from the p95 latency delta** even when statistics are
     unavailable (fewer than `min_iterations_for_stats` samples); confidence is
     capped in that case, but the verdict still counts the finding.
-22. **Latency is measured client-side per statement** (`measure()` wall clock
+25. **Latency is measured client-side per statement** (`measure()` wall clock
     around execute + fetch); network latency to a remote database is included.
     `EXPLAIN ANALYZE` execution time is recorded separately.
-23. **Concurrency is fixed per run** (no open-loop arrival-rate model), and
+26. **Concurrency is fixed per run** (no open-loop arrival-rate model), and
     each worker opens its own connection without pooling.
-24. **Row counts and buffer figures come from a single `EXPLAIN ANALYZE`**
+27. **Row counts and buffer figures come from a single `EXPLAIN ANALYZE`**
     at the start of each query's measurement, not from every iteration.
-25. **`workload profile` requires `pg_stat_statements` to be installed and
+28. **`workload profile` requires `pg_stat_statements` to be installed and
     preloaded** (`shared_preload_libraries`); otherwise profiling fails with an
     adapter error. Replay of profiles works without it.
-26. **Workload replay drops parameterised statements, session control and
+29. **Workload replay drops parameterised statements, session control and
     DDL** and rolls back every statement, so its throughput is not a faithful
     production write load.
 
 ### Functional limitations
 
-27. **PlanIR vocabulary is PostgreSQL-shaped** (`Seq Scan`, `Bitmap Heap
+30. **PlanIR vocabulary is PostgreSQL-shaped** (`Seq Scan`, `Bitmap Heap
     Scan`, `Buffers`, …). A second adapter will need a normalisation mapping
     onto shared concepts, which may adjust diagnostics/plan-diff rules.
-28. **SQL anti-patterns and index heuristics are sqlglot-based** and cover
+31. **SQL anti-patterns and index heuristics are sqlglot-based** and cover
     common cases; unusual SQL (stored procedures, dynamic SQL, exotic casts,
     vendor extensions) may fall back to the regex normaliser or be skipped.
-29. **The migration schema catalog is reconstructed from migration SQL** and
+32. **The migration schema catalog is reconstructed from migration SQL** and
     understands the statement patterns handled by `parse_schema_changes`.
     Dynamic/conditional statements are guard-annotated (nearest `IF`/`ELSIF`/
     `ELSE`/`WHEN`/`EXECUTE`), not expanded; complex renames or
     migration-framework-generated SQL may be recorded as raw changes with
     incomplete object details. `planguard drift` separately compares a live
     PostgreSQL catalog (or isolated replay) with that catalog, limited to the
-    modelled objects listed in caveat 15.
-30. **Index coverage checks use column prefixes and method equality**;
+    modelled objects listed in caveat 22.
+33. **Index coverage checks use column prefixes and method equality**;
     expression indexes, opclasses, collations, partial predicates and
     `INCLUDE` columns are not modelled, so a candidate may be recommended even
     when a suitable expression/partial index exists.
-31. **Storage estimates for index candidates are heuristics** unless live
+34. **Storage estimates for index candidates are heuristics** unless live
     relation stats are available; write overhead is qualitative without
     `--write-sql`. `verify` reports the same estimate/actual behaviour.
-32. **Baselines match by `query_id` first, then by SQL fingerprint.** A
+35. **Baselines match by `query_id` first, then by SQL fingerprint.** A
     renamed query still matches by fingerprint when the SQL is unchanged, but
     if both a renamed query and another query reuse the old id, the id match
     wins. Baselines are never garbage-collected automatically; use `baseline
     delete` or remove the metadata file to prune.
-33. **SQLite store is single-writer**; concurrent CI jobs sharing one metadata
+36. **SQLite store is single-writer**; concurrent CI jobs sharing one metadata
     file on a network share are not supported.
-34. **`planguard gate` always writes all three report formats** unless
+37. **`planguard gate` always writes all three report formats** unless
     disabled with `--no-html/--no-json/--no-markdown`; there is no per-format
     config switch. With multiple dataset sizes, only the worst pair determines
     the exit code, and files get `.ds<size>` suffixes.
-35. **Changed-query selection is file-based.** It selects queries when changed
+38. **Changed-query selection is file-based.** It selects queries when changed
     files are migrations, configured SQL query files, or Python/C# code
     attributed to queries (or when changed SQL text matches a query). New
     queries in other languages/frameworks are not extracted automatically, and
     if the base ref is missing locally `check` falls back to benchmarking all
     queries and notes why.
-36. **Discovery is static and advisory.** Framework detection uses manifests
+39. **Discovery is static and advisory.** Framework detection uses manifests
     and file layout; embedded SQL extraction is Python and C#; no application
     code is executed. `init` does not generate migrations or seed scripts.
-37. **The optional REST API has no authentication and limited pagination**
+40. **The optional REST API has no authentication and limited pagination**
     (`limit` only); it is intended for localhost use.
-38. **First PyPI release is pending**: the release workflow and packaging are
+41. **First PyPI release is pending**: the release workflow and packaging are
     implemented and build/install smoke-tested locally, but no tag has been
     published; docs still show git/checkout installs as the fallback.
-39. **ORM and C# SQL reconstruction is heuristic and static.** Only common
+42. **ORM and C# SQL reconstruction is heuristic and static.** Only common
     SQLAlchemy/Django/EF Core builder patterns are translated; unsupported
     chains are refused (no SQL) by design. Reconstructed SQL is representative
     and may differ from the ORM's exact emitted SQL (aliasing, casts, default
     column selection), so fingerprint matches are not guaranteed.
-40. **Windows-specific:** Docker isolation invokes the `docker` CLI and was
+43. **Windows-specific:** Docker isolation invokes the `docker` CLI and was
     not verified on Windows with a running daemon; scratch isolation was
     verified on Windows.
 
@@ -670,9 +723,10 @@ phase.
 
 - [ ] Re-read `README.md`, `docs/cli.md`, `docs/configuration.md`,
       `docs/ci-cd.md`, `docs/demo.md`, `docs/architecture.md`,
-      `docs/development.md` against actual behaviour; fix any drift
-      (0.3.0/Stage 3 commands, config, CI providers and packaging are
-      documented).
+      `docs/development.md`, `docs/security.md` and
+      `demo/ecommerce/README.md` against actual behaviour; fix any drift
+      (0.4.0/Stage 4 and 0.5.0/Stage 5 commands, config, runtime capture,
+      CI providers and packaging are documented).
 - [ ] Confirm `docs/project-status.md` reflects the final tested state and
       remaining limitations.
 - [ ] Update `CHANGELOG.md` with the tested release/commit.

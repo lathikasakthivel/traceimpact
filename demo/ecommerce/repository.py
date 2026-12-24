@@ -205,10 +205,11 @@ class ORMRepository:
     def customer_orders_n_plus_one(self, customer_id: int):
         """Deliberate N+1: fetch orders, then query items and payments per order.
 
-        PlanGuard extracts the outer and inner builder queries statically; it
-        does not automatically count or benchmark loop iterations in this
-        version. The class is included so source attribution and ORM extraction
-        can be inspected with ``planguard code extract``.
+        PlanGuard extracts the outer and inner builder queries statically for
+        source attribution and ORM extraction. ``scripts/runtime_demo.py``
+        observes this method at runtime through the opt-in SQLAlchemy
+        instrumentation and quantifies repeated executions; compare it with
+        :meth:`customer_orders_batched`.
         """
         from sqlalchemy import select
 
@@ -232,6 +233,28 @@ class ORMRepository:
             ).all()
             order._items_preview = items
             order._payments_preview = payments
+        return orders
+
+    def customer_orders_batched(self, customer_id: int):
+        """Fixed variant: same outer order query with eager-loaded items/payments.
+
+        ``selectinload`` issues one batched ``IN`` query per relationship for
+        the whole page of orders instead of two queries per order. Run
+        ``scripts/runtime_demo.py`` to measure before/after runtime captures.
+        """
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+
+        from models import Order
+
+        stmt = (
+            select(Order)
+            .options(selectinload(Order.items), selectinload(Order.payments))
+            .where(Order.customer_id == customer_id)
+            .order_by(Order.placed_at.desc())
+            .limit(20)
+        )
+        orders = self.session.scalars(stmt).all()
         return orders
 
 

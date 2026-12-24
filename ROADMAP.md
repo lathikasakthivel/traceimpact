@@ -1,12 +1,22 @@
 # Roadmap
 
-PlanGuard 0.4.0 delivers Stage 4 on top of 0.3.0: validated conservative ORM
-extraction with runtime evidence, advanced PostgreSQL schema/dependency
-modeling with surfaced uncertainty, reproducible benchmark profiles and
-environment metadata, statistical uncertainty/comparability handling,
-first-run onboarding/diagnostics, a deterministic e-commerce demo with raw SQL
-and SQLAlchemy ORM queries, contributor docs/templates/ADRs and an updated
-competitive analysis.
+PlanGuard 0.5.0 delivers Stage 5 "application performance intelligence" on top
+of 0.4.0: opt-in request-scoped Python runtime capture (SQLAlchemy events,
+DB-API proxy, Django `execute_wrapper`, WSGI/ASGI middleware), observed
+query-to-endpoint attribution, evidence-graded N+1 detection and
+quantification, request/DB correlation, before/after runtime capture
+comparison, additive SQLite runtime-capture storage, `runtime analyze` /
+`runtime compare` commands and an e-commerce runtime demo. Research and
+feasibility reviews (`docs/research/stage-5-*.md`) and the implementation
+report (`docs/stage-5-implementation-report.md`) record selection, deferred
+features and limitations.
+
+PlanGuard 0.4.0 delivered Stage 4: validated conservative ORM extraction with
+runtime evidence, advanced PostgreSQL schema/dependency modeling with surfaced
+uncertainty, reproducible benchmark profiles and environment metadata,
+statistical uncertainty/comparability handling, first-run onboarding/diagnostics,
+a deterministic e-commerce demo with raw SQL and SQLAlchemy ORM queries,
+contributor docs/templates/ADRs and an updated competitive analysis.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for good-first-issues and future
 extension points, and [docs/project-status.md](docs/project-status.md) for the
@@ -47,10 +57,13 @@ For what already exists and what is deliberately deferred in 0.3.0, see
   - split `cli/commands/core.py` gate/report helpers and share prepared-
     database lifecycle helpers between benchmarking and verification;
   - enable `ruff`/`mypy` in CI once the current baseline is clean.
-- **Stage 4 deferred depth** – automatic N+1 loop detection/quantification
-  (the e-commerce demo illustrates N+1 but PlanGuard does not measure loop
-  counts yet); looser SQLAlchemy/Django/EF Core coverage only with explicit
-  refusals preserved; shared/team metadata store; additional CI providers.
+- **Stage 4/5 deferred depth** — N+1 classification thresholds are configurable
+  but there is no per-pattern allow-list, automatic SQL/ORM patch generation,
+  static endpoint inference or production-traffic replay with captured
+  parameters; EF Core/Npgsql runtime instrumentation, OpenTelemetry
+  import/export, distributed traces/multi-service correlation, shared/team
+  metadata stores and additional CI providers remain future work. Looser
+  SQLAlchemy/Django/EF Core coverage only with explicit refusals preserved.
 - **Packaging** — the PyPI trusted-publishing workflow (`release.yml`), wheel/
   sdist metadata and clean-install smoke matrix are implemented in 0.3.0 and
   pending a real tag/publish run; signed wheels, container image and

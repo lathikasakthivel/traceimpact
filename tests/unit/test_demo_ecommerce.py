@@ -94,3 +94,29 @@ def test_demo_repository_extracts_raw_and_orm_queries_and_maps_all_queries():
     missing = [query.id for query in queries if query.id not in links]
     assert missing == []
     assert all(link.extracted for link in links.values())
+
+
+def test_demo_repository_includes_fixed_batched_variant_for_runtime_comparison():
+    source = (_DEMO / "repository.py").read_text(encoding="utf-8")
+    assert "def customer_orders_n_plus_one" in source
+    assert "def customer_orders_batched" in source
+    assert "selectinload(Order.items)" in source
+    assert "selectinload(Order.payments)" in source
+
+
+def test_demo_runtime_script_uses_real_instrumentation_analysis_and_comparison():
+    script = _DEMO / "scripts" / "runtime_demo.py"
+    assert script.is_file()
+    source = script.read_text(encoding="utf-8")
+    for symbol in (
+        "RuntimeRecorder(",
+        "instrument_sqlalchemy(",
+        "write_capture(",
+        "analyze_capture(",
+        "compare_captures(",
+        "customer_orders_n_plus_one",
+        "customer_orders_batched",
+    ):
+        assert symbol in source
+    assert 'default=5' in source
+    assert 'DEFAULT_OUTPUT = ROOT / "reports" / "runtime"' in source
