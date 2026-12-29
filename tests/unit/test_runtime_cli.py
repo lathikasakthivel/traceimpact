@@ -22,6 +22,20 @@ from planguard.models.runtime import (
 )
 from planguard.runtime.capture import write_capture
 
+
+def _runner() -> CliRunner:
+    """Keep stdout/stderr separated on Click 8.1-8.5+.
+
+    Click 8.2 removed the ``mix_stderr`` argument and made ``Result.output``
+    include stderr; ``Result.stdout``/``Result.stderr`` are separate on both
+    old and new versions when the runner captures them.
+    """
+    try:
+        return CliRunner(mix_stderr=False)
+    except TypeError:
+        return CliRunner()
+
+
 N_PLUS_ONE_SQL = "SELECT * FROM order_items WHERE order_id = %s"
 OUTER_SQL = "SELECT * FROM orders WHERE customer_id = %s"
 ITEMS_BATCH_SQL = "SELECT * FROM order_items WHERE order_id IN (%s, %s)"
@@ -238,7 +252,7 @@ def test_analyze_terminal_renders_n_plus_one_endpoints_mapping_and_correlation(
 ):
     root = _project(tmp_path)
     before_path, _ = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     result = runner.invoke(
         cli,
         [
@@ -261,7 +275,7 @@ def test_analyze_terminal_renders_n_plus_one_endpoints_mapping_and_correlation(
     assert "thresholds: min_repetitions=5 min_distinct_bindings=2" in out
     assert "Redundant DB ms" in out
     # stdout remains free of the Rich rendering when a captured console is used.
-    assert result.output == ""
+    assert result.stdout == ""
 
 
 def test_analyze_json_is_valid_structured_and_returns_privately_redacted_evidence(
@@ -289,7 +303,7 @@ def test_analyze_json_is_valid_structured_and_returns_privately_redacted_evidenc
     assert "alice@example.com" not in capture.model_dump_json()
     assert "secret-param-value" not in capture.model_dump_json()
     path = write_capture(capture, root / "private.json")
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     result = runner.invoke(
         cli,
         [
@@ -303,7 +317,7 @@ def test_analyze_json_is_valid_structured_and_returns_privately_redacted_evidenc
         ],
     )
     assert result.exit_code == 0, result.output + result.stderr
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["capture_id"] == capture.id
     assert payload["endpoints"][0]["operation"] == "GET /api/orders/{id}"
     assert payload["nplusone_findings"][0]["occurrences"] == 1
@@ -325,7 +339,7 @@ def test_analyze_defaults_to_all_requests_and_medium_confidence_reason(
     request.endpoint_source = "path_template"
     capture = _capture([request], capture_id="rtc_medium")
     path = write_capture(capture, root / "medium.json")
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     result = runner.invoke(
         cli,
         [
@@ -346,7 +360,7 @@ def test_analyze_defaults_to_all_requests_and_medium_confidence_reason(
 def test_analyze_save_label_then_read_stored_and_stored_option(tmp_path, capture_console):
     root = _project(tmp_path)
     before_path, _ = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     saved = runner.invoke(
         cli,
         [
@@ -362,7 +376,7 @@ def test_analyze_save_label_then_read_stored_and_stored_option(tmp_path, capture
         ],
     )
     assert saved.exit_code == 0, saved.output + saved.stderr
-    saved_payload = json.loads(saved.output)
+    saved_payload = json.loads(saved.stdout)
     assert "Saved runtime capture rtc_before as label before-saved" in saved.stderr
 
     by_ref = runner.invoke(
@@ -378,7 +392,7 @@ def test_analyze_save_label_then_read_stored_and_stored_option(tmp_path, capture
         ],
     )
     assert by_ref.exit_code == 0, by_ref.output + by_ref.stderr
-    by_ref_payload = json.loads(by_ref.output)
+    by_ref_payload = json.loads(by_ref.stdout)
     assert by_ref_payload["capture_id"] == saved_payload["capture_id"]
     assert by_ref_payload["endpoints"] == saved_payload["endpoints"]
     assert by_ref_payload["nplusone_findings"] == saved_payload["nplusone_findings"]
@@ -398,7 +412,7 @@ def test_analyze_save_label_then_read_stored_and_stored_option(tmp_path, capture
         ],
     )
     assert by_option.exit_code == 0, by_option.output + by_option.stderr
-    by_option_payload = json.loads(by_option.output)
+    by_option_payload = json.loads(by_option.stdout)
     assert by_option_payload["capture_id"] == saved_payload["capture_id"]
     assert by_option_payload["endpoints"] == saved_payload["endpoints"]
     assert by_option_payload["nplusone_findings"] == saved_payload["nplusone_findings"]
@@ -423,7 +437,7 @@ def test_analyze_save_label_then_read_stored_and_stored_option(tmp_path, capture
 def test_analyze_save_label_terminal_prints_confirmation_to_console(tmp_path, capture_console):
     root = _project(tmp_path)
     before_path, _ = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     result = runner.invoke(
         cli,
         [
@@ -445,7 +459,7 @@ def test_analyze_output_file_writes_json_analysis_and_confirms(tmp_path, capture
     root = _project(tmp_path)
     before_path, _ = _write_pair(root)
     output_path = tmp_path / "out" / "analysis.json"
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     result = runner.invoke(
         cli,
         [
@@ -470,7 +484,7 @@ def test_analyze_output_file_writes_json_analysis_and_confirms(tmp_path, capture
 def test_analyze_cli_threshold_overrides_change_classification(tmp_path, capture_console):
     root = _project(tmp_path)
     before_path, _ = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     elevated = runner.invoke(
         cli,
         [
@@ -486,7 +500,7 @@ def test_analyze_cli_threshold_overrides_change_classification(tmp_path, capture
         ],
     )
     assert elevated.exit_code == 0, elevated.output + elevated.stderr
-    assert json.loads(elevated.output)["nplusone_findings"] == []
+    assert json.loads(elevated.stdout)["nplusone_findings"] == []
 
     distinct = runner.invoke(
         cli,
@@ -503,7 +517,7 @@ def test_analyze_cli_threshold_overrides_change_classification(tmp_path, capture
         ],
     )
     assert distinct.exit_code == 0, distinct.output + distinct.stderr
-    assert json.loads(distinct.output)["nplusone_findings"] == []
+    assert json.loads(distinct.stdout)["nplusone_findings"] == []
 
 
 def test_analyze_errors_are_configuration_errors_exit_2(tmp_path, capture_console):
@@ -511,7 +525,7 @@ def test_analyze_errors_are_configuration_errors_exit_2(tmp_path, capture_consol
     before_path, _ = _write_pair(root)
     invalid = root / "invalid.json"
     invalid.write_text("{not valid json", encoding="utf-8")
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
 
     cases = [
         (["runtime", "analyze", "--config", _config_path(root)], "No runtime capture specified"),
@@ -619,7 +633,7 @@ def test_analyze_output_write_failure_is_configuration_error(tmp_path, capture_c
     before_path, _ = _write_pair(root)
     blocker = tmp_path / "blocked"
     blocker.write_text("file", encoding="utf-8")
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     result = runner.invoke(
         cli,
         [
@@ -644,7 +658,7 @@ def test_analyze_output_write_failure_is_configuration_error(tmp_path, capture_c
 def test_compare_improved_terminal_and_json_output(tmp_path, capture_console):
     root = _project(tmp_path)
     before_path, after_path = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     terminal = runner.invoke(
         cli,
         [
@@ -682,7 +696,7 @@ def test_compare_improved_terminal_and_json_output(tmp_path, capture_console):
         ],
     )
     assert as_json.exit_code == 0, as_json.output + as_json.stderr
-    payload = json.loads(as_json.output)
+    payload = json.loads(as_json.stdout)
     assert payload["verdict"] == "improved"
     assert payload["endpoints"][0]["operation"] == "GET /api/orders/{id}"
     assert payload["endpoints"][0]["nplusone_before"] == 3
@@ -692,7 +706,7 @@ def test_compare_improved_terminal_and_json_output(tmp_path, capture_console):
 def test_compare_regressed_exits_10_only_with_fail_on_regression(tmp_path, capture_console):
     root = _project(tmp_path)
     before_path, after_path = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     regressed = runner.invoke(
         cli,
         [
@@ -743,7 +757,7 @@ def test_compare_regressed_exits_10_only_with_fail_on_regression(tmp_path, captu
         ],
     )
     assert json_gate.exit_code == 10
-    assert json.loads(json_gate.output)["verdict"] == "regressed"
+    assert json.loads(json_gate.stdout)["verdict"] == "regressed"
 
 
 def test_compare_mixed_overall_exits_10_with_fail_on_regression(tmp_path, capture_console):
@@ -769,7 +783,7 @@ def test_compare_mixed_overall_exits_10_with_fail_on_regression(tmp_path, captur
     after_path = write_capture(
         _capture(after_requests, capture_id="rtc_mixed_after"), root / "mixed_after.json"
     )
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     result = runner.invoke(
         cli,
         [
@@ -785,7 +799,7 @@ def test_compare_mixed_overall_exits_10_with_fail_on_regression(tmp_path, captur
         ],
     )
     assert result.exit_code == 10, result.output + result.stderr + capture_console.text
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["verdict"] == "mixed"
     verdicts = {item["operation"]: item["verdict"] for item in payload["endpoints"]}
     assert verdicts == {"GET /api/bad": "regressed", "GET /api/good": "improved"}
@@ -796,7 +810,7 @@ def test_compare_stored_references_optional_output_file_and_min_requests(
 ):
     root = _project(tmp_path)
     before_path, after_path = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     assert (
         runner.invoke(
             cli,
@@ -876,7 +890,7 @@ def test_compare_stored_references_optional_output_file_and_min_requests(
         ],
     )
     assert default_small.exit_code == 0, default_small.output + default_small.stderr
-    warnings = json.loads(default_small.output)["endpoints"][0]["warnings"]
+    warnings = json.loads(default_small.stdout)["endpoints"][0]["warnings"]
     assert any("Insufficient requests for timing comparison" in warning for warning in warnings)
 
     relaxed = runner.invoke(
@@ -895,13 +909,13 @@ def test_compare_stored_references_optional_output_file_and_min_requests(
         ],
     )
     assert relaxed.exit_code == 0, relaxed.output + relaxed.stderr
-    assert json.loads(relaxed.output)["endpoints"][0]["warnings"] == []
+    assert json.loads(relaxed.stdout)["endpoints"][0]["warnings"] == []
 
 
 def test_compare_errors_are_configuration_or_click_errors_exit_2(tmp_path, capture_console):
     root = _project(tmp_path)
     before_path, after_path = _write_pair(root)
-    runner = CliRunner(mix_stderr=False)
+    runner = _runner()
     cases = [
         (["runtime", "compare", "--config", _config_path(root)], "Missing argument"),
         (
