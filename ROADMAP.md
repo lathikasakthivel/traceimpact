@@ -19,9 +19,12 @@ a deterministic e-commerce demo with raw SQL and SQLAlchemy ORM queries,
 contributor docs/templates/ADRs and an updated competitive analysis.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for good-first-issues and future
-extension points, and [docs/project-status.md](docs/project-status.md) for the
-implemented/deferred inventory and the still-pending final acceptance testing
-and production-readiness sign-off.
+extension points, [docs/project-status.md](docs/project-status.md) for the
+implemented/deferred inventory, and
+[docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md)
+for local acceptance evidence, documented limitations and the remaining
+external release checks (Docker/HypoPG/live CI/PyPI). This remains an alpha
+release and is not a production-readiness claim.
 
 PlanGuard 0.3.0 delivered the Stage 3 loop for PostgreSQL on top of 0.2.0:
 capture plans, benchmark in isolation, version baselines, detect and explain

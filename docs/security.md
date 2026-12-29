@@ -57,6 +57,11 @@ endpoint analysis even if a capture file is later shared internally.
   is off by default to avoid overhead and path leakage.
 - **Credentials are never recorded.** Connection strings, DSNs, driver
   connection objects and query parameters are not part of capture metadata.
+- **No raw SQL retention in the normalisation cache.** Repeated parameterised
+  statements are cached by the SHA-256 digest of the raw SQL, mapping to the
+  normalised SQL/shape/statement type only. Raw statements (which may contain
+  literals) are never stored in the cache; the cache is bounded (512 entries)
+  and thread-safe.
 - **No external calls.** Capture, analysis, comparison and storage are purely
   local. `planguard runtime` never connects to a database itself.
 
@@ -98,6 +103,22 @@ endpoint analysis even if a capture file is later shared internally.
 - `planguard check` sends only summary/check/comment metadata to the provider
   API. It does not upload source code, SQL files, plans, captures or baseline
   files. `--no-publish` disables publishing for one run.
+- Provider error payloads and transport exception messages are recursively
+  redacted against the configured token before they are surfaced in
+  `PublishResult` details, JSON summaries or terminal output.
+- The shared HTTP transport refuses cross-origin redirects (including
+  HTTPS-to-HTTP downgrades), so `Authorization` / `PRIVATE-TOKEN` headers are
+  never forwarded to a different host. TLS certificate verification uses
+  Python's default context; custom `api_url` endpoints must use HTTPS.
+- Publishing failures (HTTP 4xx/5xx, 429 rate limits, timeouts or network
+  errors) are reported as `PublishResult(ok=False)` warnings and do not change
+  the gate/check exit code (which is driven by findings). The transport uses a
+  20 s timeout and performs no retries/backoff; a failed check/comment can be
+  republished by re-running `check`. Use `--no-publish` / `publish: false` for
+  untrusted forks or read-only tokens.
+- The transport reads responses wholly into memory (JSON API responses are
+  small, but a misconfigured `api_url` could return a large body; there is no
+  explicit response-size cap).
 
 ## Database safety boundaries
 
@@ -113,10 +134,24 @@ endpoint analysis even if a capture file is later shared internally.
   systems or with explicit approval, never as a silent production change.
 - `planguard init --database-url` accepts credentials on the command line;
   prefer environment variables to avoid shell history. Passwords are masked in
-  errors and doctor output.
+  errors, scan output and doctor diagnostics for URL userinfo, keyword DSNs
+  (including quoted values with spaces) and URI `password=...` query
+  parameters. Masking is for display only; the real URL is still written to
+  `planguard.yml` when passed via `--database-url` or discovered from a
+  committed `database.url`, so prefer `${ENV}` expansion and keep configs out
+  of git when they contain credentials.
+- The optional API (`planguard serve`) has **no authentication** and exposes
+  endpoints that read/modify the local metadata store and can run configured
+  benchmarks, impact analysis, and ad-hoc `EXPLAIN ANALYZE`/benchmark SQL. It
+  binds to `127.0.0.1` by default; do not bind it to a non-loopback interface
+  or expose it through a proxy without access controls and TLS.
+- Seed scripts are user-configured code run with `PLANGUARD_DATABASE_URL` in
+  the environment; failure output includes the last 2000 characters of the
+  script's stdout/stderr. Make sure seed scripts do not print connection
+  strings or secrets.
 
 ## Reporting a security concern
 
 Do not include credentials, raw capture files or production data in a public
-issue. Follow the repository's security/contribution guidance and share a
-minimal reproduction instead.
+issue. Follow [SECURITY.md](../SECURITY.md) and share a minimal reproduction
+using synthetic data instead.

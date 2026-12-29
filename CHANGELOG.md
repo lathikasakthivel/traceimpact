@@ -12,8 +12,11 @@ and quantifies N+1 query patterns from observed repeated queries with varying
 bindings, maps queries to observed endpoints, correlates request and database
 time, and compares before/after runtime captures with structural and timing
 evidence. Research and feasibility assessments precede the implementation.
-Final end-to-end acceptance testing and production-readiness sign-off remain
-pending.
+Final local acceptance testing (2026-12-29) completed with documented
+limitations; see [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md).
+Live Docker/HypoPG validation, live GitHub/GitLab publishing, hosted CI and
+PyPI publication remain unverified externally; this is an alpha release and
+not a production-readiness claim.
 
 ### Added
 
@@ -90,6 +93,25 @@ pending.
 - DB-API proxy no longer records a bogus parameter binding when a cursor is
   executed without parameters (or via `executemany`) — bindings are recorded
   as `None` / zero in that case.
+- Added an absolute timing noise floor (`thresholds.min_latency_delta_ms`,
+  default `1.0` ms) so sub-floor latency jitter does not produce false timing
+  regressions; plan/buffer signals are unchanged. Verification residual/error
+  rows now report baseline-relative diagnosis coherently.
+- Canonicalized view definitions structurally so PostgreSQL 13–15 deparser
+  differences (column qualification/padding/casts) do not cause false
+  `view_changed` drift against PostgreSQL 16 expectations.
+- `gate --format json` now writes exactly one JSON object/array to stdout
+  (report-written notices are suppressed in JSON mode while report files are
+  still written); CLI error, hint and regression-count messages now go to
+  stderr so failing JSON commands (exit `10`) also keep stdout parseable.
+- Runtime normalization is cached (bounded 512-entry cache keyed by SHA-256 of
+  raw SQL, never retaining raw SQL/literals), reducing default `record_query`
+  overhead from ~2.7 ms to ~0.08 ms in the local benchmark.
+- CI provider error payloads and transport exceptions redact the configured
+  token; the shared HTTP transport refuses cross-origin redirects.
+- DSN masking covers quoted keyword-DSN passwords and URI `password=` query
+  parameters; doctor output uses the shared masker.
+- Runtime CLI tests are compatible with Click 8.1–8.5 without pinning Click.
 
 ### Deferred / unverified
 
@@ -98,6 +120,10 @@ pending.
   OpenTelemetry import/export, EF Core/Npgsql runtime instrumentation,
   multi-service dependency graphs, automatic bisection and per-pattern N+1
   allow-lists are not implemented.
+- Live Docker isolation, HypoPG verification, live GitHub/GitLab publishing,
+  GitHub-hosted CI/actions, and PyPI trusted publishing were not executable in
+  the local acceptance environment and remain unverified externally; see
+  [docs/release/0.5.0-public-release-checklist.md](docs/release/0.5.0-public-release-checklist.md).
 - Docker isolation, HypoPG paths, live GitHub/GitLab publishing, GitHub-hosted
   CI workflows, PyPI trusted publishing, non-Windows/non-Python-3.13 runs and
   PostgreSQL 13–15 remain unverified in this environment and stay in the

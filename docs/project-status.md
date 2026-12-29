@@ -1,14 +1,19 @@
 # Project status
 
 **Version:** `0.5.0` (alpha)
-**State:** Stage 5 implementation and internal validation complete; **final
-end-to-end acceptance testing and production-readiness sign-off are pending**.
+**State:** Stage 5 implementation and **local acceptance testing complete**
+(`READY WITH DOCUMENTED LIMITATIONS`). Live Docker/HypoPG validation, live
+GitHub/GitLab publishing, hosted CI and PyPI publication remain unverified
+externally; this is not a production-readiness claim. See
+[docs/release/0.5.0-acceptance-report.md](release/0.5.0-acceptance-report.md),
+[docs/release/0.5.0-public-release-checklist.md](release/0.5.0-public-release-checklist.md)
+and [docs/release/0.5.0-release-notes.md](release/0.5.0-release-notes.md).
 
 This document is the honest inventory of what is implemented, what is
-deliberately deferred, what is known to be weak or unverified, and the
-checklist for the final testing phase. Nothing in this repository should be
-read as a production-readiness claim until the handoff checklist at the end
-has been executed and signed off.
+deliberately deferred, and what is known to be weak or unverified. Nothing in
+this repository should be read as a production-readiness claim until the
+remaining external checks in the public release checklist have been executed
+and approved.
 
 0.5.0 adds Stage 5 "application performance intelligence" on top of 0.4.0:
 opt-in Python runtime capture, observed query-to-endpoint attribution,
@@ -39,7 +44,10 @@ retention/pruning; static endpoint inference, production-traffic replay with
 captured parameters, auto-fix SQL generation, OpenTelemetry import/export, EF
 Core/Npgsql runtime hooks and distributed traces are deferred. Docker, HypoPG,
 live GitHub/GitLab publishing, GitHub-hosted CI and PyPI trusted publishing
-remain unverified locally and require the deferred acceptance testing phase.
+remain unverified locally and are tracked in the
+[0.5.0 public release checklist](release/0.5.0-public-release-checklist.md);
+local acceptance results are in the
+[0.5.0 acceptance report](release/0.5.0-acceptance-report.md).
 
 ## Stage 4 (0.4.0) summary
 
@@ -59,11 +67,17 @@ SQL is annotated rather than expanded; cold cache is session-only; Stage 4 did
 not automatically detect N+1 loops (Stage 5 adds opt-in runtime detection for
 Python applications); Docker, HypoPG, live GitHub/GitLab publishing,
 GitHub-hosted CI and PyPI trusted publishing remain unverified locally and
-require the deferred acceptance testing phase.
+are tracked in the
+[0.5.0 public release checklist](release/0.5.0-public-release-checklist.md);
+local acceptance results are in the
+[0.5.0 acceptance report](release/0.5.0-acceptance-report.md).
 
 Sections 1–4 below retain the Stage 3 (0.3.0) inventory and deferred checklist
 for historical detail; Stage 5 and Stage 4 summaries above take precedence
-where they extend those lists.
+where they extend those lists. Final local acceptance (2026-12-29) exercised
+Python 3.10–3.13 and PostgreSQL 13–16; see the
+[0.5.0 acceptance report](release/0.5.0-acceptance-report.md) for evidence
+superseding historical "not exercised locally" gap entries.
 
 ---
 
@@ -501,6 +515,17 @@ Ordered roughly by impact on users and on the testing phase.
 ---
 
 ## 4. Testing-phase handoff checklist
+
+> **Post-acceptance note (2026-12-29):** the local portions of this checklist
+> were executed during final acceptance. Evidence, defect fixes, security
+> findings and remaining external/unverified items are recorded in
+> [docs/release/0.5.0-acceptance-report.md](release/0.5.0-acceptance-report.md)
+> and [docs/release/0.5.0-public-release-checklist.md](release/0.5.0-public-release-checklist.md).
+> The boxes below are retained as the original planning template; unchecked
+> items include the external Docker/HypoPG/live CI/PyPI steps that remain
+> blocked locally, plus historical expectations superseded by the acceptance
+> fixes (for example demo `verify` now resolving fully after the noise floor
+> and view-normalization fixes).
 
 The final end-to-end acceptance testing phase starts only when the project
 owner explicitly requests it. Use this checklist to plan and record that

@@ -549,3 +549,12 @@ impact id, comparison pairs, publish results, Markdown summary).
   with `api` scope (`PLANGUARD_GITLAB_TOKEN`). Use `--no-publish` (or
   `publish: false`) on forks/untrusted PRs where tokens are read-only.
 - The GitLab token is never serialized into the JSON check context or reports.
+- Provider error payloads and transport exceptions are redacted against the
+  configured token, and the shared HTTP transport refuses cross-origin
+  redirects so auth headers are not forwarded to another host.
+- Publishing uses a 20 s timeout with no automatic retries/backoff. HTTP
+  errors (including 401/403/404/429/5xx) and network failures are reported as
+  warnings in the check output/JSON (`published: [{ok: false, ...}]`) and do
+  not change the finding-driven exit code. Re-run `check` or inspect the
+  message (for example 403 permissions, 404 repo/PR, 429 rate limit) and retry
+  after fixing the token/permissions or waiting for the rate-limit window.

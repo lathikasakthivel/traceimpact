@@ -234,7 +234,12 @@ dependencies.
 repository with workflow `release.yml`, environment `pypi` (or configure a
 project-level trusted publisher in PyPI's publishing settings). No API token is
 stored in the repository. The workflow has not yet run against GitHub/PyPI in
-this environment; validate it with a real tag before announcing a release.
+this environment; validate it with a real tag (TestPyPI first) before
+announcing a release. Local acceptance results and the remaining external
+checks are recorded in
+[docs/release/0.5.0-acceptance-report.md](release/0.5.0-acceptance-report.md)
+and
+[docs/release/0.5.0-public-release-checklist.md](release/0.5.0-public-release-checklist.md).
 
 ## Repository layout
 

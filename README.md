@@ -8,10 +8,12 @@ happened, recommends and tests indexes, and turns all of it into a CI/CD gate.
 Everything runs on your machine. There is no mandatory SaaS, no upload, and
 the only metadata store is a SQLite file in your project (`.planguard/planguard.db`).
 
-> **Project status:** `0.5.0` (alpha). Stage 5 implementation and internal
-> validation are complete. Final end-to-end acceptance testing and
-> production-readiness sign-off are pending; see
-> [docs/project-status.md](docs/project-status.md).
+> **Project status:** `0.5.0` (alpha). Stage 5 implementation and local
+> acceptance testing are complete with documented limitations; see
+> [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md)
+> and [docs/project-status.md](docs/project-status.md). Live Docker/HypoPG,
+> GitHub/GitLab publishing, hosted CI and PyPI publication remain unverified
+> externally.
 
 ---
 

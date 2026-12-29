@@ -269,7 +269,8 @@ written relative to the report root — the project root by default, or
 `.ds<size>` suffix before the extension. Reports are written before the exit
 code is raised, so they exist even when the gate fails. With `--format json`
 stdout contains only the report JSON object (or a JSON array of report objects
-when multiple dataset sizes are compared); report-written notices and failure
+when multiple dataset sizes are compared); report-written notices are
+suppressed in JSON mode (report files are still written) and CLI failure
 details go to stderr.
 
 Failure policy:
