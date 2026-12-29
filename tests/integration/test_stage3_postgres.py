@@ -249,7 +249,7 @@ def test_live_introspection_matches_migrations_and_reports_temporary_drift(
     assert in_sync.items == []
     assert in_sync.expected_tables == ["orders"]
     assert in_sync.live_tables == ["orders"]
-    assert in_sync.server_version and in_sync.server_version.startswith("16")
+    assert in_sync.server_version and in_sync.server_version.split(".")[0] in {"13", "14", "15", "16"}
     assert in_sync.metadata["mode"] == "live"
     # No password is present in the test DSN, so the target URL is unchanged.
     assert in_sync.live_database == isolated_db
@@ -341,7 +341,7 @@ def test_replay_applies_migrations_in_isolation_without_touching_target(
     assert replayed.metadata["mode"] == "replay"
     assert replayed.live_database == "isolated:scratch"
     assert any("Replayed 1 migration file(s)" in note for note in replayed.notes)
-    assert replayed.server_version and replayed.server_version.startswith("16")
+    assert replayed.server_version and replayed.server_version.split(".")[0] in {"13", "14", "15", "16"}
 
     # Replay used a separate scratch database; the target is still empty.
     assert _schema_objects(isolated_db)["tables"] == []

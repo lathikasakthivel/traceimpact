@@ -738,6 +738,56 @@ def _normalize_expression(value: Optional[str]) -> str:
     return text
 
 
+def _normalize_view_definition(value: Optional[str]) -> str:
+    """Canonicalise a view definition across PostgreSQL deparser versions.
+
+    PostgreSQL 16+ simplified view deparsing (for example omitting redundant
+    table qualifiers and aliases), while 13-15 emit qualified column names and
+    line breaks. Comparing those strings textually produces false
+    ``view_changed`` drift on older supported servers, so parse both sides and
+    canonicalise table aliases, qualifiers and casts before comparing.
+    """
+    text = str(value or "").strip()
+    try:
+        import sqlglot
+        from sqlglot import exp
+        from sqlglot.optimizer.qualify import qualify
+
+        with quiet_sqlglot():
+            tree = sqlglot.parse_one(text, read="postgres")
+        if tree is None:
+            return _normalize_expression(text)
+        with quiet_sqlglot():
+            tree = qualify(
+                tree,
+                dialect="postgres",
+                validate_qualify_columns=False,
+                quote_identifiers=False,
+                identify=False,
+                expand_alias_refs=False,
+                expand_stars=False,
+                canonicalize_table_aliases=True,
+            )
+        single_source = len(list(tree.find_all(exp.Table))) == 1 and not list(
+            tree.find_all(exp.Join)
+        )
+
+        def _strip(node: Any) -> Any:
+            if isinstance(node, exp.Cast):
+                return node.this
+            if single_source and isinstance(node, exp.Column) and node.table:
+                node.set("table", None)
+                node.set("db", None)
+                node.set("catalog", None)
+            return node
+
+        tree = tree.transform(_strip)
+        canonical = tree.sql(dialect="postgres", normalize=True, pretty=False, identify=False)
+        return _normalize_expression(canonical)
+    except Exception:
+        return _normalize_expression(text)
+
+
 def _normalize_partition_bound(value: Optional[str]) -> str:
     """Normalize partition bounds so PostgreSQL's deparsed timestamps compare equal."""
     import re
@@ -962,7 +1012,7 @@ def diff_catalogs(previous: SchemaCatalog, current: SchemaCatalog) -> list[Catal
                 )
             )
         for name in sorted(set(old_views) & set(new_views)):
-            if _normalize_expression(old_views[name].definition) != _normalize_expression(new_views[name].definition):
+            if _normalize_view_definition(old_views[name].definition) != _normalize_view_definition(new_views[name].definition):
                 deltas.append(
                     CatalogDelta(
                         f"{kind}_changed",

@@ -165,7 +165,7 @@ def test_environment_metadata_and_cache_policy_are_captured_on_live_postgres(tmp
     cold_run = run_benchmark(cold_config, resolve_queries(cold_config))[0]
     assert all(q.error is None for q in cold_run.queries), [q.error for q in cold_run.queries]
     env = cold_run.metadata["environment"]
-    assert env["postgres_version"].startswith("16")
+    assert env["postgres_version"].split(".")[0] in {"13", "14", "15", "16"}
     assert env["database"] == isolated_db.rsplit("/", 1)[-1]
     assert env["profile"] == "quick"
     assert env["cache_mode"] == "cold"

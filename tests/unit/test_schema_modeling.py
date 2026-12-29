@@ -161,6 +161,31 @@ def test_catalog_diff_reports_advanced_changes_between_history_revisions():
     assert v2.tables["orders"].constraint_details[-1]["definition"] == "UNIQUE (customer_id, lifecycle_status)"
 
 
+def test_view_definition_comparison_normalizes_postgresql_deparser_versions():
+    expected = build_catalog(_sources()[:2])
+    live = deepcopy(expected)
+    # PostgreSQL 13-15 deparse view columns with table qualifiers and padding
+    # that PostgreSQL 16+ omits; this is the same view, not schema drift.
+    live.views["active_products"].definition = (
+        "SELECT products.id,\n"
+        "    products.sku,\n"
+        "    products.name,\n"
+        "    products.price\n"
+        "   FROM products\n"
+        "  WHERE products.is_active AND products.price > 0::numeric;"
+    )
+    assert compare_catalogs(expected, live) == []
+
+    live.views["active_products"].definition = (
+        "SELECT products.id, products.sku, products.name, products.price "
+        "FROM products WHERE products.is_active AND products.price > 10"
+    )
+    assert any(
+        item.operation == "view_changed" and item.table == "active_products"
+        for item in compare_catalogs(expected, live)
+    )
+
+
 def test_alter_column_and_rename_operations_are_applied_to_catalog():
     catalog = build_catalog(_sources()[:1])
     catalog.apply(
