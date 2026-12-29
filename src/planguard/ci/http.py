@@ -5,9 +5,32 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Optional
 from urllib import error as urlerror
+from urllib import parse as urlparse
 from urllib import request as urlrequest
 
 HttpTransport = Callable[[str, str, dict[str, str], Optional[dict[str, Any]]], tuple[int, dict[str, Any]]]
+
+
+def _origin(url: str) -> tuple[str, str, Optional[int]]:
+    parsed = urlparse.urlsplit(url)
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme.lower() == "https" else 80 if parsed.scheme.lower() == "http" else None
+    return parsed.scheme.lower(), (parsed.hostname or "").lower(), port
+
+
+class _SameOriginRedirectHandler(urlrequest.HTTPRedirectHandler):
+    """Refuse cross-origin redirects so auth headers are never forwarded."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _origin(req.full_url) != _origin(newurl):
+            raise urlerror.HTTPError(req.full_url, code, "cross-origin redirect refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_url(request: urlrequest.Request, timeout: float):
+    opener = urlrequest.build_opener(_SameOriginRedirectHandler())
+    return opener.open(request, timeout=timeout)
 
 
 def default_transport(
@@ -23,7 +46,7 @@ def default_transport(
         data = json.dumps(payload).encode("utf-8")
     request = urlrequest.Request(url, data=data, headers=headers, method=method)
     try:
-        with urlrequest.urlopen(request, timeout=timeout) as response:  # noqa: S310 - configured API host
+        with _open_url(request, timeout) as response:  # noqa: S310 - configured API host
             raw = response.read().decode("utf-8", errors="replace")
             try:
                 body = json.loads(raw) if raw else {}

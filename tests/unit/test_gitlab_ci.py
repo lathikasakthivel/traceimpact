@@ -399,7 +399,7 @@ def test_default_transport_success_and_request_encoding(monkeypatch):
         captured["timeout"] = timeout
         return _FakeResponse(b'{"id": 5}')
 
-    monkeypatch.setattr("planguard.ci.http.urlrequest.urlopen", fake_urlopen)
+    monkeypatch.setattr("planguard.ci.http._open_url", fake_urlopen)
     status, body = default_transport(
         "POST",
         "https://gitlab.example/api/v4/projects/1/statuses/abc",
@@ -417,13 +417,13 @@ def test_default_transport_success_and_request_encoding(monkeypatch):
 
 def test_default_transport_empty_body_and_non_dict_payload(monkeypatch):
     monkeypatch.setattr(
-        "planguard.ci.http.urlrequest.urlopen",
+        "planguard.ci.http._open_url",
         lambda request, timeout=None: _FakeResponse(b""),
     )
     assert default_transport("PUT", "https://example.test/x", {}, None) == (200, {})
 
     monkeypatch.setattr(
-        "planguard.ci.http.urlrequest.urlopen",
+        "planguard.ci.http._open_url",
         lambda request, timeout=None: _FakeResponse(b"[1, 2]"),
     )
     status, body = default_transport("GET", "https://example.test/x", {}, None)
@@ -441,7 +441,7 @@ def test_default_transport_http_error_and_network_error(monkeypatch):
             fp=_FakeResponse(b'{"message": "Validation Failed"}'),
         )
 
-    monkeypatch.setattr("planguard.ci.http.urlrequest.urlopen", http_error)
+    monkeypatch.setattr("planguard.ci.http._open_url", http_error)
     assert default_transport("POST", "https://example.test/x", {}, {}) == (
         422,
         {"message": "Validation Failed"},
@@ -452,7 +452,7 @@ def test_default_transport_http_error_and_network_error(monkeypatch):
             "https://example.test/x", 502, "Bad Gateway", hdrs=None, fp=_FakeResponse(b"<html>bad</html>")
         )
 
-    monkeypatch.setattr("planguard.ci.http.urlrequest.urlopen", html_error)
+    monkeypatch.setattr("planguard.ci.http._open_url", html_error)
     status, body = default_transport("GET", "https://example.test/x", {}, None)
     assert status == 502
     assert body == {"message": "<html>bad</html>"}
@@ -460,7 +460,7 @@ def test_default_transport_http_error_and_network_error(monkeypatch):
     def network_error(request, timeout=None):
         raise urlerror.URLError("timed out")
 
-    monkeypatch.setattr("planguard.ci.http.urlrequest.urlopen", network_error)
+    monkeypatch.setattr("planguard.ci.http._open_url", network_error)
     status, body = default_transport("GET", "https://example.test/x", {}, None)
     assert status == 0
     assert "timed out" in body["message"]
@@ -473,3 +473,29 @@ def test_error_detail_formatting():
     assert error_detail(0, {}) == "network error: request failed"
     assert error_detail(400, {"message": {"a": "b"}}) == 'HTTP 400: {"a": "b"}'
     assert error_detail(400, {"message": {"error": "nested"}}) == "HTTP 400: nested"
+
+
+def test_redirect_handler_refuses_cross_origin_and_downgrade():
+    import pytest
+    from urllib import request as urlrequest
+
+    from planguard.ci.http import _SameOriginRedirectHandler
+
+    handler = _SameOriginRedirectHandler()
+    req = urlrequest.Request(
+        "https://api.github.com/repos/acme/shop/check-runs",
+        headers={"Authorization": "Bearer secret"},
+        method="GET",
+    )
+    fp = _FakeResponse(b"")
+    allowed = handler.redirect_request(req, fp, 302, "Found", {}, "https://api.github.com/repos/acme/shop")
+    assert allowed.full_url == "https://api.github.com/repos/acme/shop"
+    assert allowed.get_header("Authorization") == "Bearer secret"
+
+    for target in (
+        "https://evil.example/collect",
+        "http://api.github.com/repos/acme/shop",
+        "https://api.github.com:8443/repos/acme/shop",
+    ):
+        with pytest.raises(urlerror.HTTPError):
+            handler.redirect_request(req, fp, 302, "Found", {}, target)
