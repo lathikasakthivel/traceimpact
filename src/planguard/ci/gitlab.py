@@ -18,7 +18,7 @@ from typing import Any, Optional
 from urllib import parse as urlparse
 
 from planguard.ci.context import PrContext
-from planguard.ci.http import HttpTransport, default_transport, error_detail
+from planguard.ci.http import HttpTransport, default_transport, error_detail, redact_secret
 from planguard.ci.provider import CiProvider, PublishResult
 from planguard.config import Config
 
@@ -50,9 +50,11 @@ class GitLabProvider(CiProvider):
         if self.context.token:
             headers["PRIVATE-TOKEN"] = self.context.token
         try:
-            return self._request(method, url, headers, payload)
+            status, body = self._request(method, url, headers, payload)
         except Exception as exc:  # pragma: no cover - defensive around custom transports
-            return 0, {"message": str(exc)}
+            message = redact_secret(str(exc), self.context.token)
+            return 0, {"message": message}
+        return status, redact_secret(body, self.context.token)
 
     def _project_path(self) -> Optional[str]:
         project = self.context.project_id or self.context.repository

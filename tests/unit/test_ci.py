@@ -548,6 +548,34 @@ def test_github_provider_reports_api_error(tmp_path):
     assert "network error: timed out" in result.detail
 
 
+def test_github_provider_redacts_token_from_errors_and_rate_limit_responses(tmp_path):
+    token = "ghs_super-secret-token"
+    context = _github_context(token=token)
+    assert token not in json.dumps(context.to_dict())
+
+    echoed = _Recorder(
+        [
+            (200, {"check_runs": []}),
+            (429, {"message": f"rate limited for Bearer {token}", "documentation_url": f"https://x/{token}"}),
+        ]
+    )
+    provider = GitHubProvider(context, _config(tmp_path), request=echoed)
+    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    assert result.ok is False and result.skipped is False
+    assert "HTTP 429" in result.detail
+    assert token not in result.detail
+    assert "[REDACTED]" in result.detail
+
+    def failing_transport(method, url, headers, payload):
+        raise RuntimeError(f"proxy rejected Authorization: Bearer {token}")
+
+    provider = GitHubProvider(context, _config(tmp_path), request=failing_transport)
+    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    assert result.ok is False
+    assert token not in result.detail
+    assert "network error" in result.detail
+
+
 def test_github_provider_creates_and_updates_pr_comment(tmp_path):
     recorder = _Recorder(
         [

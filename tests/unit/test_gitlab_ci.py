@@ -262,6 +262,33 @@ def test_gitlab_provider_check_skips_and_errors(tmp_path):
         assert result.detail == expected
 
 
+def test_gitlab_provider_redacts_token_from_errors_and_rate_limit_responses(tmp_path):
+    token = "glpat-super-secret-token"
+    context = _gitlab_context(token=token)
+    assert token not in json.dumps(context.to_dict())
+
+    echoed = _Recorder(
+        [
+            (429, {"message": f"rate limited for {token}", "error": f"token {token}"}),
+        ]
+    )
+    provider = GitLabProvider(context, _config(tmp_path), request=echoed)
+    result = provider.publish_check(name="n", head_sha="abc", conclusion="success", title="t", summary="s")
+    assert result.ok is False and result.skipped is False
+    assert "HTTP 429" in result.detail
+    assert token not in result.detail
+    assert "[REDACTED]" in result.detail
+
+    def failing_transport(method, url, headers, payload):
+        raise RuntimeError(f"proxy rejected PRIVATE-TOKEN {token}")
+
+    provider = GitLabProvider(context, _config(tmp_path), request=failing_transport)
+    result = provider.publish_comment(pr_number=12, body="x")
+    assert result.ok is False
+    assert token not in result.detail
+    assert "network error" in result.detail
+
+
 def test_gitlab_provider_uses_project_id_when_present(tmp_path):
     recorder = _Recorder([(201, {})])
     provider = GitLabProvider(_gitlab_context(project_id="77"), _config(tmp_path), request=recorder)

@@ -44,6 +44,19 @@ def default_transport(
         return 0, {"message": str(exc)}
 
 
+def redact_secret(value: Any, secret: Optional[str]) -> Any:
+    """Recursively replace a configured secret in provider error payloads."""
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, "[REDACTED]")
+    if isinstance(value, list):
+        return [redact_secret(item, secret) for item in value]
+    if isinstance(value, dict):
+        return {key: redact_secret(item, secret) for key, item in value.items()}
+    return value
+
+
 def error_detail(status: int, body: dict[str, Any]) -> str:
     message = body.get("message") if isinstance(body, dict) else None
     if isinstance(message, dict):
@@ -55,4 +68,4 @@ def error_detail(status: int, body: dict[str, Any]) -> str:
     return f"HTTP {status}"
 
 
-__all__ = ["HttpTransport", "default_transport", "error_detail"]
+__all__ = ["HttpTransport", "default_transport", "error_detail", "redact_secret"]
