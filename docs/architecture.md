@@ -879,6 +879,9 @@ modeling uncertainty.
   a `shape_key` (normalised SQL with `IN (...)` cardinality collapsed),
   statement type, binding count, an opaque `binding_key`
   (`HMAC-SHA256(per-capture random secret, raw SQL + canonical bindings)[:16]`,
+normalisation results are reused via a bounded 512-entry cache keyed by a
+SHA-256 digest of the raw SQL so repeated parameterised statements skip the
+sqlglot parse without retaining raw SQL/literals in memory,
   never reversible from the exported capture), duration, rows, error class
   name, optional source location and ORM/driver labels. Parameters, raw SQL,
   exception messages and connection strings are never stored.

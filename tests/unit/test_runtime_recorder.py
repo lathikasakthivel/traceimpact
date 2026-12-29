@@ -117,6 +117,38 @@ def test_unparseable_sql_falls_back_to_hardened_normalization(monkeypatch):
     assert event.statement_type == "select"
 
 
+def test_repeated_sql_reuses_normalization_cache_without_retaining_raw_sql(monkeypatch):
+    from planguard.runtime import recorder as recorder_module
+
+    recorder_module._NORMALIZATION_CACHE.clear()
+    calls = []
+    original = recorder_module._normalize_strict
+
+    def counting(sql):
+        calls.append(sql)
+        return original(sql)
+
+    monkeypatch.setattr(recorder_module, "_normalize_strict", counting)
+    first = recorder_module._normalize_sql_safe(
+        "SELECT * FROM customers WHERE email = 'first-secret@example.com'"
+    )
+    second = recorder_module._normalize_sql_safe(
+        "SELECT * FROM customers WHERE email = 'first-secret@example.com'"
+    )
+    third = recorder_module._normalize_sql_safe(
+        "SELECT * FROM orders WHERE email = 'second-secret@example.com'"
+    )
+    assert first == second
+    assert calls == [
+        "SELECT * FROM customers WHERE email = 'first-secret@example.com'",
+        "SELECT * FROM orders WHERE email = 'second-secret@example.com'",
+    ]
+    # Only normalised SQL and SHA-256 digests are held, never raw literals.
+    assert "first-secret@example.com" not in repr(recorder_module._NORMALIZATION_CACHE)
+    assert first[0] != third[0]
+    recorder_module._NORMALIZATION_CACHE.clear()
+
+
 def test_collapse_in_lists_handles_placeholder_styles_and_shape_keys():
     assert collapse_in_lists("select * from t where id in (%s, %s, %s) and x = %s") == (
         "select * from t where id IN (%s) and x = %s"

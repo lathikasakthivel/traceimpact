@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time, timedelta, timezone
@@ -61,6 +62,13 @@ from planguard.sql.parser import quiet_sqlglot, redact_sql_literal
 # Maximum stored normalised SQL length per event (fingerprints are computed on
 # the full text first, so truncation never alters grouping).
 MAX_SQL_CHARS = 4000
+
+# Bounded cache for SQL-normalisation results. Keys are SHA-256 digests of the
+# raw SQL so raw statements (which may contain literals) are not retained by
+# the cache; repeated parameterised queries skip the sqlglot parse entirely.
+_NORMALIZATION_CACHE_MAX = 512
+_NORMALIZATION_CACHE: "OrderedDict[bytes, tuple[str, str, str]]" = OrderedDict()
+_NORMALIZATION_CACHE_LOCK = threading.Lock()
 
 _PLACEHOLDER = r"(?:%\([A-Za-z_][A-Za-z0-9_]*\)s|%s|\$\d+|\?|(?<!:):[A-Za-z_][A-Za-z0-9_]*)"
 _IN_LIST_RE = re.compile(
@@ -401,7 +409,22 @@ def _normalize_strict(sql: str) -> str:
 
 
 def _normalize_sql_safe(sql: str) -> tuple[str, str, str]:
-    """Return (stored_sql, fingerprint, shape_key) for raw SQL."""
+    """Return (stored_sql, fingerprint, shape_key) for raw SQL.
+
+    Results are cached by a digest of the raw statement in a bounded,
+    thread-safe cache. Only normalised output is retained, never the raw SQL.
+    """
+    cache_key: Optional[bytes] = None
+    try:
+        cache_key = hashlib.sha256(sql.encode("utf-8", "replace")).digest()
+    except Exception:
+        cache_key = None
+    if cache_key is not None:
+        with _NORMALIZATION_CACHE_LOCK:
+            cached = _NORMALIZATION_CACHE.get(cache_key)
+            if cached is not None:
+                _NORMALIZATION_CACHE.move_to_end(cache_key)
+                return cached
     try:
         normalized = _normalize_strict(sql)
     except Exception:
@@ -414,7 +437,14 @@ def _normalize_sql_safe(sql: str) -> tuple[str, str, str]:
     shape = shape_key_for_normalized(stored if len(full) <= MAX_SQL_CHARS else full)
     if len(shape) > MAX_SQL_CHARS:
         shape = shape[:MAX_SQL_CHARS]
-    return stored, fingerprint, shape
+    result = (stored, fingerprint, shape)
+    if cache_key is not None:
+        with _NORMALIZATION_CACHE_LOCK:
+            _NORMALIZATION_CACHE[cache_key] = result
+            _NORMALIZATION_CACHE.move_to_end(cache_key)
+            while len(_NORMALIZATION_CACHE) > _NORMALIZATION_CACHE_MAX:
+                _NORMALIZATION_CACHE.popitem(last=False)
+    return result
 
 
 def _capture_source_frame() -> Optional[RuntimeSource]:
