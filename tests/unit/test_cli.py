@@ -11,6 +11,7 @@ from planguard.cli.main import cli
 from planguard.models.baseline import Baseline
 from planguard.models.benchmark import BenchmarkRun
 from planguard.models.regression import ComparisonReport, RegressionFinding
+from planguard.models.report import AnalysisReport
 from planguard.storage.sqlite_store import SQLiteStore
 from planguard.version import __version__
 
@@ -234,3 +235,61 @@ def test_gate_falls_back_to_thresholds_gate_fail_on_when_ci_fail_on_unset(monkey
     config_default = "project: gate-test\n"
     result = _invoke_gate_without_database(monkeypatch, tmp_path, config_default, _finding("warning"))
     assert result.exit_code == 10, result.output
+
+
+class _ReportStore(_DummyStore):
+    def save_report(self, **kwargs):
+        return None
+
+    def save_run_as_baselines(self, run, label=None):
+        return None
+
+
+def test_gate_json_output_is_machine_parseable_and_keeps_report_writes(monkeypatch, tmp_path):
+    config_path = tmp_path / "planguard.yml"
+    config_path.write_text(
+        "project: gate-json\n"
+        "ci:\n"
+        "  baseline: main\n"
+        "  report: gate.html\n"
+        "  json_report: gate.json\n"
+        "  markdown_report: gate.md\n",
+        encoding="utf-8",
+    )
+    report_dir = tmp_path / "reports"
+    single_pair = [(BenchmarkRun(id="run-1", kind="benchmark"), ComparisonReport(verdict="pass", summary="ok"))]
+    two_pairs = [
+        (BenchmarkRun(id="run-1", kind="benchmark"), ComparisonReport(verdict="pass", summary="ok")),
+        (BenchmarkRun(id="run-2", kind="benchmark", dataset_size=100), ComparisonReport(verdict="pass", summary="ok")),
+    ]
+    selected = {"pairs": single_pair}
+    monkeypatch.setattr(core, "open_store", lambda config: _ReportStore())
+    monkeypatch.setattr(core, "_perform_comparison", lambda *a, **k: (selected["pairs"], "main"))
+    monkeypatch.setattr(core, "diagnostics_for_run", lambda run, config: [])
+    monkeypatch.setattr(
+        core,
+        "build_report",
+        lambda **kwargs: AnalysisReport(title="json-test", environment="test"),
+    )
+
+    single = invoke("gate", "--config", str(config_path), "--format", "json", "--report-dir", str(report_dir))
+    assert single.exit_code == 0, single.output
+    payload = json.loads(single.stdout)
+    assert isinstance(payload, dict)
+    assert payload["title"] == "json-test"
+    assert "Report written" not in single.stdout
+    assert (report_dir / "gate.html").is_file()
+    assert (report_dir / "gate.json").is_file()
+
+    # Simulate two dataset-size pairs; stdout must be one JSON document (array)
+    # and report files must be suffixed per dataset size.
+    selected["pairs"] = two_pairs
+    multiple = invoke("gate", "--config", str(config_path), "--format", "json", "--report-dir", str(report_dir))
+    assert multiple.exit_code == 0, multiple.output
+    array = json.loads(multiple.stdout)
+    assert isinstance(array, list)
+    assert len(array) == 2
+    assert all(item["title"] == "json-test" for item in array)
+    assert "Report written" not in multiple.stdout
+    assert (report_dir / "gate.ds100.html").is_file()
+    assert (report_dir / "gate.ds100.json").is_file()

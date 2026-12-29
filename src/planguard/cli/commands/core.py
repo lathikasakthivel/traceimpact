@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 from pathlib import Path
@@ -39,7 +40,7 @@ from planguard.discovery import (
 )
 from planguard.errors import ConfigurationError, PlanGuardError, StorageError
 from planguard.git_utils import is_git_repo
-from planguard.reporting.renderers import write_report
+from planguard.reporting.renderers import to_json, write_report
 from planguard.sql.query_files import resolve_query_globs
 from planguard.version import __version__
 
@@ -553,6 +554,7 @@ def gate_cmd(
         )
         failing = False
         worst_pair = pairs[0]
+        json_reports = []
         for i, (run, comparison) in enumerate(pairs):
             diagnostics = diagnostics_for_run(run, config)
             report = build_report(
@@ -563,8 +565,12 @@ def gate_cmd(
                 comparison=comparison,
                 diagnostics=diagnostics,
             )
-            if fmt in {"terminal", "json"}:
-                emit_report(report, fmt=fmt, quiet=(fmt == "terminal" and len(pairs) > 1 and i > 0))
+            if fmt == "json":
+                json_reports.append(report)
+            elif fmt == "terminal":
+                emit_report(report, fmt=fmt, quiet=(len(pairs) > 1 and i > 0))
+            else:
+                emit_report(report, fmt=fmt)
             written: list[str] = []
             suffix = f".ds{run.dataset_size}" if (len(pairs) > 1 and run.dataset_size is not None) else (f".{i + 1}" if len(pairs) > 1 else "")
             if html:
@@ -582,14 +588,20 @@ def gate_cmd(
                 write_report(report, path, fmt="markdown")
                 store.save_report(kind="gate", format="markdown", path=str(path), metadata={"run_id": run.id, "verdict": comparison.verdict})
                 written.append(str(path))
-            for path in written:
-                console.print(f"[green]Report written to[/green] {path}")
+            if fmt != "json":
+                for path in written:
+                    console.print(f"[green]Report written to[/green] {path}")
             if fail_on_threshold(comparison, fail_on):
                 failing = True
                 worst_pair = (run, comparison)
             if update_baseline and not update_baseline_failed(comparison):
                 store.save_run_as_baselines(run, label=resolved_label or baseline_ref)
 
+        if fmt == "json":
+            if len(json_reports) == 1:
+                print(to_json(json_reports[0]))
+            else:
+                print(json.dumps([json.loads(to_json(report)) for report in json_reports], indent=2))
         if failing:
             run, comparison = worst_pair
             exit_with_gate(comparison, fail_on)

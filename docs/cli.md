@@ -267,7 +267,10 @@ Report files are named by `ci.report`, `ci.json_report` and
 written relative to the report root — the project root by default, or
 `--report-dir` when given. With multiple dataset sizes the files get a
 `.ds<size>` suffix before the extension. Reports are written before the exit
-code is raised, so they exist even when the gate fails.
+code is raised, so they exist even when the gate fails. With `--format json`
+stdout contains only the report JSON object (or a JSON array of report objects
+when multiple dataset sizes are compared); report-written notices and failure
+details go to stderr.
 
 Failure policy:
 
