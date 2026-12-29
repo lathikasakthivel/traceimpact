@@ -238,8 +238,21 @@ def compare_query(
 
     # ---- score components -------------------------------------------------
     latency_pct = latency_change if latency_change_finite else (100.0 if after_p95 > before_p95 else 0.0)
+    latency_delta_ms = after_p95 - before_p95
+    floor_ms = max(float(t.min_latency_delta_ms), 0.0)
+    latency_regression = latency_pct >= t.latency_pct and latency_delta_ms >= floor_ms
+    latency_improvement = latency_pct <= -t.latency_pct and latency_delta_ms <= -floor_ms
+    if (
+        abs(latency_pct) >= t.latency_pct
+        and abs(latency_delta_ms) < floor_ms
+        and not (worsening_scans or improving_scans)
+    ):
+        finding.notes.append(
+            f"p95 change {latency_delta_ms:+.2f} ms is below the absolute noise floor "
+            f"(thresholds.min_latency_delta_ms={floor_ms:g} ms); not treated as a timing signal"
+        )
     latency_component = 0.0
-    if latency_pct > 0:
+    if latency_pct > 0 and latency_delta_ms >= floor_ms:
         latency_component = _clamp(latency_pct / (t.latency_pct * 2.0))
 
     buffer_component = 0.0
@@ -287,7 +300,7 @@ def compare_query(
 
     # ---- severity ---------------------------------------------------------
     severity = "none"
-    if latency_pct > 0:
+    if latency_pct > 0 and latency_delta_ms >= floor_ms:
         if latency_pct >= t.latency_pct * 2.0:
             severity = _max_severity(severity, "critical")
         elif latency_pct >= t.latency_pct:
@@ -318,7 +331,8 @@ def compare_query(
         and len(current.latencies_ms) >= 3
         and (
             (p_value is not None and p_value < t.p_value)
-            or abs(latency_pct) >= t.latency_pct
+            or latency_regression
+            or latency_improvement
             or bool(worsening_scans)
         )
     ):
@@ -336,13 +350,13 @@ def compare_query(
 
     # ---- classification ---------------------------------------------------
     worsening_signal = (
-        (latency_pct >= t.latency_pct)
+        latency_regression
         or bool(worsening_scans)
         or buffer_component >= 0.5
         or estimate_component >= 0.5
     )
     improving_signal = (
-        (latency_pct <= -t.latency_pct)
+        latency_improvement
         or bool(improving_scans)
         or (before_reads is not None and after_reads is not None and before_reads >= 10 and after_reads < before_reads * 0.5)
     )
@@ -374,7 +388,7 @@ def compare_query(
         and t.join_change != "none"
     )
     finding.timing_regression = (
-        latency_pct >= t.latency_pct
+        latency_regression
         or buffer_component >= 0.5
         or estimate_component >= 0.5
     )

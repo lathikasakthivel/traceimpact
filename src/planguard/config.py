@@ -157,6 +157,7 @@ class ThresholdsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     latency_pct: float = 20.0
+    min_latency_delta_ms: float = 1.0
     buffer_read_pct: float = 50.0
     p_value: float = 0.05
     min_effect: float = 0.3
@@ -386,6 +387,7 @@ benchmarks:
 
 thresholds:
   latency_pct: 20
+  min_latency_delta_ms: 1.0
   buffer_read_pct: 50
   p_value: 0.05
   min_effect: 0.3

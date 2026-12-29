@@ -95,6 +95,7 @@ benchmarks:
 
 thresholds:
   latency_pct: 20                    # p95 latency delta (%) that counts as a regression signal
+  min_latency_delta_ms: 1.0          # minimum absolute p95 delta (ms) for a timing signal (noise floor)
   buffer_read_pct: 50                # buffer-read delta (%) that counts as a signal
   p_value: 0.05                      # significance level for Welch / Mann-Whitney
   min_effect: 0.3                    # minimum |Cohen's d|
@@ -225,6 +226,7 @@ catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
 | Key | Default | Effect |
 |---|---|---|
 | `latency_pct` | `20` | p95 delta that makes a query a candidate regression. Also drives severity: `>= latency_pct` → warning, `>= 2 × latency_pct` → critical (unless raised higher by other signals). |
+| `min_latency_delta_ms` | `1.0` | Absolute p95 delta noise floor in milliseconds. A timing signal requires both the relative `latency_pct` threshold and at least this absolute change, so sub-millisecond jitter on very fast queries is reported as a note rather than a regression or improvement. Set to `0` for purely relative thresholds. Plan and buffer signals are unaffected. |
 | `buffer_read_pct` | `50` | Buffer-read delta (shared reads, or derived from the current plan) that counts as a signal; requires at least 10 additional reads. |
 | `p_value` | `0.05` | Maximum p-value (smaller of Welch's t-test and Mann-Whitney U) for a finding to be statistically significant. |
 | `min_effect` | `0.3` | Minimum absolute Cohen's d for significance. |

@@ -146,6 +146,13 @@ def _write_project(root: Path, dsn: str, *, iterations: int = 8, warmup: int = 2
             f"  migrations_dir: {migrations_dir}\n"
             "  seed_sql: seed.sql\n"
             "  dataset_sizes: []\n"
+            # The post-fix index scan on 20k rows runs in ~1-3 ms, so OS
+            # scheduling jitter can exceed a 20% relative threshold. This test
+            # verifies the plan-level regression (Seq Scan -> Index Scan) with a
+            # 5 ms noise floor so shared-runner timing noise cannot flip the
+            # verdict; absolute/relative threshold behaviour is covered by unit tests.
+            "thresholds:\n"
+            "  min_latency_delta_ms: 5.0\n"
             "isolation:\n"
             "  mode: scratch\n"
             "  database: postgres\n"

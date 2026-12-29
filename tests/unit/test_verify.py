@@ -345,6 +345,43 @@ def test_verify_introduced_regression_is_worse(tmp_path, monkeypatch):
         store.close()
 
 
+def test_verify_residual_regression_reports_baseline_context_not_only_direct_delta(tmp_path, monkeypatch):
+    # The fix improves latency a lot (30 ms -> 14 ms) but the query remains
+    # 40% slower than the 10 ms baseline: the verdict is not_resolved, and the
+    # query result must say both what the fix did and why it is still residual.
+    behaviors = {
+        "q1": {
+            "baseline": (_latencies(10.0), 10),
+            "before": (_latencies(30.0), 400),
+            "after": (_latencies(14.0), 10),
+        },
+        "q2": {
+            "baseline": (_latencies(10.0), 10),
+            "before": (_latencies(10.0), 10),
+            "after": (_latencies(10.0), 10),
+        },
+    }
+    config, queries, store, _ = _setup(tmp_path, monkeypatch, behaviors)
+    try:
+        result = verify_fix(
+            config, queries, fix_sql=FIX_INDEX, target_query_ids=["q1"], store=store, persist=False
+        )
+        assert result.verdict == "not_resolved"
+        assert result.residual_regressions == ["q1"]
+        q1 = result.query_results()["q1"]
+        assert q1.classification == "regression"
+        assert q1.latency_before_ms > q1.latency_after_ms  # direct pre/post fix measurement
+        assert q1.latency_change_pct < 0
+        joined = " | ".join(q1.reasons)
+        assert "p95 latency decreased" in joined
+        assert "compared with baseline:" in joined
+        assert "p95 latency increased" in joined
+        assert q1.diagnosis_root_cause == "latency_only"
+        assert "regressed" in q1.diagnosis_summary
+    finally:
+        store.close()
+
+
 def test_verify_without_baseline_is_inconclusive(tmp_path, monkeypatch):
     behaviors = {
         "q1": {"baseline": (_latencies(1.0), 10), "before": (_latencies(8.0), 400), "after": (_latencies(1.0), 10)},

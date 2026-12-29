@@ -933,6 +933,7 @@ def generate_config_yaml(
             "",
             "thresholds:",
             "  latency_pct: 20",
+            "  min_latency_delta_ms: 1.0",
             "  buffer_read_pct: 50",
             "  p_value: 0.05",
             "  min_effect: 0.3",

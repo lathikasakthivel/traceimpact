@@ -687,7 +687,25 @@ def verify_fix(
             read_improved = True
 
         displayed = after_finding or direct_finding
-        diagnosis = displayed.diagnosis or direct_finding.diagnosis
+        # A residual/introduced regression is explained against the baseline;
+        # otherwise the direct pre-fix -> post-fix change explains what the fix
+        # did. Mixing the two produced contradictory diagnosis and reasons
+        # (for example "improved 80%" next to "regressed 30%").
+        if displayed.classification in {"regression", "error"}:
+            diagnosis = displayed.diagnosis or direct_finding.diagnosis
+        else:
+            diagnosis = direct_finding.diagnosis or displayed.diagnosis
+        reasons = list(direct_finding.reasons)
+        if (
+            after_finding is not None
+            and after_finding is not direct_finding
+            and after_finding.classification in {"regression", "error"}
+        ):
+            reasons.extend(
+                f"compared with baseline: {reason}"
+                for reason in after_finding.reasons
+                if reason not in direct_finding.reasons
+            )
         query_results.append(
             VerificationQueryResult(
                 query_id=qid,
@@ -712,7 +730,7 @@ def verify_fix(
                 diagnosis_summary=diagnosis.summary if diagnosis else "",
                 diagnosis_root_cause=diagnosis.root_cause if diagnosis else "unknown",
                 evidence=list(diagnosis.evidence) if diagnosis else [],
-                reasons=list(direct_finding.reasons),
+                reasons=reasons,
                 error=after.error or before.error,
             )
         )

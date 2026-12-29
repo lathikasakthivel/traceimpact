@@ -36,6 +36,7 @@ def test_defaults_are_sane():
     assert config.benchmarks.iterations == 20
     assert config.isolation.mode == "scratch"
     assert config.thresholds.gate_fail_on == "warning"
+    assert config.thresholds.min_latency_delta_ms == 1.0
     assert config.ci.fail_on is None  # unset -> gate falls back to thresholds.gate_fail_on
     assert config.code.languages == ["python"]
 

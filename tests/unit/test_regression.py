@@ -154,6 +154,51 @@ def test_noisy_shift_without_significance_is_noise(plan_factory):
     assert "not significant" in " ".join(finding.reasons)
 
 
+def test_sub_millisecond_timing_jitter_is_not_a_regression(plan_factory):
+    # A +35% p95 change on a ~1 ms query is only ~0.35 ms and lies below the
+    # absolute noise floor, so it must not be reported as a regression.
+    before = make_metrics(
+        "q",
+        [1.00, 1.01, 0.99, 1.02, 0.98, 1.00, 1.01, 0.99],
+        plan=plan_factory("plan_index_scan.json"),
+    )
+    after = make_metrics(
+        "q",
+        [1.35, 1.36, 1.34, 1.37, 1.33, 1.35, 1.36, 1.34],
+        plan=plan_factory("plan_index_scan.json"),
+    )
+    finding = compare_query(before, after)
+    assert finding.latency_change_pct > 20.0
+    assert finding.classification != "regression"
+    assert finding.severity == "none"
+    assert finding.timing_regression is False
+    assert "below the absolute noise floor" in " ".join(finding.reasons)
+
+    # Disabling the floor restores the purely relative threshold behaviour.
+    relative_only = compare_query(before, after, thresholds=ThresholdsConfig(min_latency_delta_ms=0.0))
+    assert relative_only.classification == "regression"
+    assert relative_only.severity == "warning"
+
+
+def test_timing_regression_above_noise_floor_is_still_detected(plan_factory):
+    before = make_metrics(
+        "q",
+        [5.0, 5.01, 4.99, 5.02, 4.98, 5.0, 5.01, 4.99],
+        plan=plan_factory("plan_index_scan.json"),
+    )
+    after = make_metrics(
+        "q",
+        [6.5, 6.51, 6.49, 6.52, 6.48, 6.5, 6.51, 6.49],
+        plan=plan_factory("plan_index_scan.json"),
+    )
+    finding = compare_query(before, after)
+    assert finding.latency_change_pct == pytest.approx(30.0, abs=0.5)
+    assert finding.classification == "regression"
+    assert finding.severity == "warning"
+    assert finding.timing_regression is True
+    assert "below the absolute noise floor" not in " ".join(finding.reasons)
+
+
 def test_few_samples_skip_statistics_but_still_score(plan_factory):
     before = make_metrics("q", [10.0, 10.2, 9.8], plan=plan_factory("plan_index_scan.json"))
     after = make_metrics("q", [30.0, 30.2, 29.8], plan=plan_factory("plan_regressed.json"))
