@@ -287,6 +287,14 @@ def test_write_discovered_queries_exports_runnable_file(tmp_path, monkeypatch):
 def test_mask_dsn_and_probe_database_failure_are_safe():
     assert mask_dsn("postgresql://user:secret@host:5432/db") == "postgresql://user:***@host:5432/db"
     assert mask_dsn("host=localhost password=secret dbname=db") == "host=localhost password=*** dbname=db"
+    assert (
+        mask_dsn("host=localhost password='my secret value' dbname=db")
+        == "host=localhost password=*** dbname=db"
+    )
+    assert (
+        mask_dsn("postgresql://user@host:5432/db?password=querysecret&sslmode=require")
+        == "postgresql://user@host:5432/db?password=***&sslmode=require"
+    )
     assert mask_dsn(None) == ""
 
     probe = probe_database("postgresql://postgres@127.0.0.1:1/does_not_exist", connect_timeout=1)

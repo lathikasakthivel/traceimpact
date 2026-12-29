@@ -747,7 +747,7 @@ def doctor_cmd(config_path, db_override) -> None:
     if dsn is None and not db_override:
         add("Database URL", False, "not configured (set database.url, --db or PLANGUARD_DATABASE_URL)")
     elif dsn:
-        masked = _mask_dsn(dsn)
+        masked = mask_dsn(dsn)
         try:
             adapter = create_adapter(
                 dsn,
@@ -806,12 +806,6 @@ def doctor_cmd(config_path, db_override) -> None:
 
     console.print(table)
     console.print("Reminder: PlanGuard is local-first; it uses no hosted account, dashboard or telemetry.")
-
-
-def _mask_dsn(dsn: str) -> str:
-    import re
-
-    return re.sub(r"(://[^:/@]+):([^@]+)@", r"\1:***@", dsn)
 
 
 @click.command("version")

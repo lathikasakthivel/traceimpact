@@ -195,7 +195,14 @@ def mask_dsn(dsn: Optional[str]) -> str:
     if not dsn:
         return ""
     masked = re.sub(r"(://[^:/@]+):([^@]+)@", r"\1:***@", dsn)
-    masked = re.sub(r"(password\s*=\s*)\S+", r"\1***", masked, flags=re.IGNORECASE)
+    # Keyword DSNs allow quoted values (including spaces) and URI query strings
+    # can carry ``password=...``; cover both instead of stopping at whitespace.
+    masked = re.sub(
+        r"(password\s*=\s*)(?:'(?:\\.|[^'])*'|\"(?:\\.|[^\"])*\"|[^\s&]+)",
+        r"\1***",
+        masked,
+        flags=re.IGNORECASE,
+    )
     return masked
 
 
