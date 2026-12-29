@@ -20,6 +20,15 @@ def invoke(*args: str):
     return CliRunner().invoke(cli, list(args))
 
 
+def _invoke_separated(*args: str):
+    """Run the CLI with stdout and stderr captured separately on Click 8.1-8.5."""
+    try:
+        runner = CliRunner(mix_stderr=False)
+    except TypeError:
+        runner = CliRunner()
+    return runner.invoke(cli, list(args))
+
+
 def test_version_command_and_option():
     result = invoke("version")
     assert result.exit_code == 0
@@ -293,3 +302,42 @@ def test_gate_json_output_is_machine_parseable_and_keeps_report_writes(monkeypat
     assert "Report written" not in multiple.stdout
     assert (report_dir / "gate.ds100.html").is_file()
     assert (report_dir / "gate.ds100.json").is_file()
+
+
+def test_gate_json_failure_keeps_stdout_parseable_and_errors_on_stderr(monkeypatch, tmp_path):
+    config_path = tmp_path / "planguard.yml"
+    config_path.write_text(
+        "project: gate-json-failure\n"
+        "ci:\n"
+        "  baseline: main\n",
+        encoding="utf-8",
+    )
+    run = BenchmarkRun(id="run-1", kind="benchmark")
+    comparison = _finding("critical")
+    monkeypatch.setattr(core, "open_store", lambda config: _ReportStore())
+    monkeypatch.setattr(core, "_perform_comparison", lambda *a, **k: ([(run, comparison)], "main"))
+    monkeypatch.setattr(core, "diagnostics_for_run", lambda run, config: [])
+    monkeypatch.setattr(
+        core,
+        "build_report",
+        lambda **kwargs: AnalysisReport(title="json-failure", environment="test"),
+    )
+    monkeypatch.setattr(core, "emit_report", lambda *a, **k: None)
+
+    result = _invoke_separated(
+        "gate",
+        "--config",
+        str(config_path),
+        "--format",
+        "json",
+        "--no-html",
+        "--no-json",
+        "--no-markdown",
+    )
+    assert result.exit_code == 10
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, dict)
+    assert payload["title"] == "json-failure"
+    assert "Error:" not in result.stdout
+    assert "Error: Performance gate failed" in result.stderr
+    assert "regression finding(s) caused the failure" in result.stderr

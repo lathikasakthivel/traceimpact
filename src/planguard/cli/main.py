@@ -6,7 +6,6 @@ import sys
 from typing import Optional
 
 import click
-from rich.markup import escape
 
 from planguard.cli.commands.baseline import baseline_group
 from planguard.cli.commands.check import check_cmd
@@ -29,7 +28,6 @@ from planguard.cli.commands.scan import scan_cmd
 from planguard.cli.commands.serve import serve_cmd
 from planguard.cli.commands.verify import verify_cmd
 from planguard.cli.commands.workload import workload_group
-from planguard.cli.helpers import console
 from planguard.errors import PlanGuardError
 from planguard.version import __version__
 
@@ -41,20 +39,23 @@ class PlanGuardGroup(click.Group):
         try:
             return super().invoke(ctx)
         except PlanGuardError as exc:
-            # Escape user/data-derived text so SQL or names containing square
-            # brackets are printed literally instead of being parsed as rich markup.
-            console.print(f"[bold red]Error:[/bold red] {escape(exc.message)}")
+            # Errors go to stderr so machine-readable stdout (for example
+            # ``gate --format json`` or a failing runtime gate) stays valid.
+            click.echo(f"Error: {exc.message}", err=True)
             if exc.hint:
-                console.print(f"[yellow]Hint:[/yellow] {escape(exc.hint)}")
+                click.echo(f"Hint: {exc.hint}", err=True)
             if getattr(exc, "findings", None):
-                console.print(f"[dim]{len(exc.findings)} regression finding(s) caused the failure.[/dim]")
+                click.echo(
+                    f"{len(exc.findings)} regression finding(s) caused the failure.",
+                    err=True,
+                )
             ctx.exit(exc.exit_code)
         except click.exceptions.Exit:
             raise
         except click.ClickException:
             raise
         except KeyboardInterrupt:
-            console.print("[yellow]Interrupted.[/yellow]")
+            click.echo("Interrupted.", err=True)
             ctx.exit(130)
 
 

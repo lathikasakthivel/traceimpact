@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import io
 import json
 
@@ -13,7 +12,6 @@ from rich.console import Console
 from planguard.cli import helpers as helpers_module
 from planguard.cli.commands import runtime as runtime_module
 from planguard.cli.main import cli
-main_module = importlib.import_module("planguard.cli.main")
 from planguard.models.runtime import (
     QueryEvent,
     RuntimeCapture,
@@ -64,7 +62,7 @@ class _ConsoleCapture:
 @pytest.fixture
 def capture_console(monkeypatch):
     cap = _ConsoleCapture()
-    for module in (helpers_module, main_module, runtime_module):
+    for module in (helpers_module, runtime_module):
         monkeypatch.setattr(module, "console", cap.console)
     return cap
 
@@ -647,7 +645,7 @@ def test_analyze_output_write_failure_is_configuration_error(tmp_path, capture_c
         ],
     )
     assert result.exit_code == 2, result.output + result.stderr + capture_console.text
-    assert "Could not write analysis" in capture_console.text
+    assert "Could not write analysis" in result.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -737,10 +735,10 @@ def test_compare_regressed_exits_10_only_with_fail_on_regression(tmp_path, captu
         ],
     )
     assert gated.exit_code == 10, gated.output + gated.stderr + capture_console.text
-    assert "Runtime comparison failed: overall verdict 'regressed'" in capture_console.text
+    assert "Runtime comparison failed: overall verdict 'regressed'" in gated.stderr
 
-    # JSON still goes to stdout before the gate raises; the error goes to the
-    # CLI error console, so scripts can consume valid JSON from stdout.
+    # JSON still goes to stdout before the gate raises; the error goes to
+    # stderr, so scripts can consume valid JSON from stdout.
     capture_console.clear()
     json_gate = runner.invoke(
         cli,
@@ -758,6 +756,7 @@ def test_compare_regressed_exits_10_only_with_fail_on_regression(tmp_path, captu
     )
     assert json_gate.exit_code == 10
     assert json.loads(json_gate.stdout)["verdict"] == "regressed"
+    assert "Runtime comparison failed" in json_gate.stderr
 
 
 def test_compare_mixed_overall_exits_10_with_fail_on_regression(tmp_path, capture_console):
