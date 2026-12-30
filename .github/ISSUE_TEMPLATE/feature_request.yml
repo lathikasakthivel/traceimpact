@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        PlanGuard is local-first and PostgreSQL-first by design. Proposals that
+        TraceImpact is local-first and PostgreSQL-first by design. Proposals that
         add a hosted dependency need a strong justification; optional and
         local-first extensions are preferred.
   - type: textarea

@@ -1,12 +1,12 @@
 # Changelog
 
-All notable changes to PlanGuard are documented in this file. The format
+All notable changes to TraceImpact (formerly PlanGuard) are documented in this file. Historical entries below use the original PlanGuard/`planguard` names; see the rename/migration notes in 0.5.0. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
 ## [0.5.0] - 2026-12-24
 
-Stage 5: application performance intelligence. PlanGuard now observes real
+Stage 5: application performance intelligence. TraceImpact now observes real
 application request execution through opt-in Python instrumentation, detects
 and quantifies N+1 query patterns from observed repeated queries with varying
 bindings, maps queries to observed endpoints, correlates request and database
@@ -18,9 +18,47 @@ Live Docker/HypoPG validation, live GitHub/GitLab publishing, hosted CI and
 PyPI publication remain unverified externally; this is an alpha release and
 not a production-readiness claim.
 
+### Renamed to TraceImpact
+
+- **Brand and package identity:** the project is now **TraceImpact** —
+  *Application & Database Performance Intelligence* — with the tagline
+  *Trace every query. Understand every impact.* and workflow
+  *Change → Impact → Evidence → Verification*. Package, distribution,
+  import package, CLI, config, metadata directory and environment variables use
+  the `traceimpact` spelling (`traceimpact`, `import traceimpact`,
+  `traceimpact.yml`, `.traceimpact/traceimpact.db`, `TRACEIMPACT_*`). Git
+  history and original commit ancestry are preserved in place.
+- **Legacy compatibility:** `planguard` imports/CLI, legacy config and
+  `.planguard/` discovery, `PLANGUARD_*` environment aliases, legacy
+  `/* planguard:qid=... */` tags and `<!-- planguard:summary -->` markers remain
+  supported with deprecation notices (planned removal no earlier than 1.0.0).
+  The shim delegates to the canonical modules and CLI; no business logic is
+  duplicated.
+- **Non-destructive migration:** new `traceimpact migrate [--dir PATH]
+  [--dry-run] [--json]` copies legacy config/state to canonical locations,
+  rewrites known legacy defaults, never overwrites existing canonical files,
+  never deletes originals and is idempotent. See [docs/migration.md](docs/migration.md).
+- **API security hardening:** `traceimpact serve` remains loopback-first
+  (`127.0.0.1:8765`); non-loopback binds require `--allow-remote` plus a 16+
+  character `TRACEIMPACT_API_TOKEN` bearer token, CORS is disabled unless
+  explicit non-wildcard origins are passed, trusted-host checks are enabled and
+  API docs default off in remote mode.
+- **Release workflow hardening:** GitHub Actions used by CI, the reusable gate
+  workflow, the composite action and the release workflow are pinned to
+  immutable commit SHAs, checkout steps use `persist-credentials: false`,
+  workflow permissions are least-privilege, and the release workflow asserts
+  the legacy shim/entry points and separates PyPI publishing/GitHub release
+  behind explicit tags/environments. No tag, push or publish was performed
+  during this migration.
+- **Repository URL placeholder:** public repository owner/name is not yet
+  confirmed; `pyproject.toml`, docs, templates and issue links use explicit
+  `OWNER` / `<owner>` placeholders until the owner approves the exact identity.
+  See [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md)
+  and [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md).
+
 ### Added
 
-- **Runtime observation (`planguard.runtime`):** `RuntimeRecorder` with
+- **Runtime observation (`traceimpact.runtime`):** `RuntimeRecorder` with
   `contextvars` request scopes, bounded per-capture requests/events,
   request-level sampling, opt-in source capture, failure isolation and
   per-capture random keyed binding tokens (HMAC-SHA256, truncated 16 hex).
@@ -46,7 +84,7 @@ not a production-readiness claim.
   occurrences) and timing changes (DB time/request, request-latency
   median/p95) only when both captures meet `min_requests`; environment,
   service, platform, sampling, truncation and small-sample warnings.
-- **CLI:** new `planguard runtime` group with `runtime analyze` (file or
+- **CLI:** new `traceimpact runtime` group with `runtime analyze` (file or
   `stored:LABEL`/`--stored`, `--save-label`, `--format`, `-o`,
   `--min-repetitions`, `--min-distinct-bindings`) and `runtime compare`
   (files or `stored:LABEL`, `--min-requests`, `--format`, `-o`,
@@ -61,7 +99,7 @@ not a production-readiness claim.
   `min_repetitions`, `min_distinct_bindings`,
   `min_requests_for_comparison`); existing configs load unchanged.
 - **Shared literal redaction:** hardened SQL literal redaction in
-  `planguard.sql.parser` (`redact_sql_literal`) now covers dollar-quoted,
+  `traceimpact.sql.parser` (`redact_sql_literal`) now covers dollar-quoted,
   prefixed (`E''`, `B''`, `X''`, `U&''`, `N''`), standard strings, numbers and
   placeholders, and is shared with runtime normalization; parser fallback
   handles nested block comments, line comments and unterminated literals.
@@ -195,7 +233,7 @@ acceptance testing and production-readiness sign-off remain pending.
 ### Changed
 
 - Version metadata to `0.4.0`.
-- `planguard doctor` and `planguard init` produce richer, platform-aware
+- `traceimpact doctor` and `traceimpact init` produce richer, platform-aware
   diagnostics; invalid PostgreSQL URLs fail fast with exit code `2`.
 - Benchmark runs record profile/cache/environment metadata; comparisons flag
   incompatible environments and report uncertainty explicitly.
@@ -220,7 +258,7 @@ production-readiness sign-off remain pending.
 ### Added
 
 - **Live schema introspection and drift:** `DatabaseAdapter.introspect_catalog()`
-  with PostgreSQL tables, columns, constraints and indexes; `planguard drift`
+  with PostgreSQL tables, columns, constraints and indexes; `traceimpact drift`
   compares the migration-defined catalog with a live schema and reports
   missing/extra objects, type changes and constraint differences. Supports
   `--schema`, `--migration`, `--replay` (apply migrations in an isolated
@@ -243,8 +281,8 @@ production-readiness sign-off remain pending.
   to generated configs.
 - **Multi-fix composition:** `impact/composition.py` combines candidate fixes,
   detects incompatible/redundant members, reports interactions, warnings and
-  combined SQL; `planguard impact compose <candidate-ids...>` prints or emits
-  JSON and exits `10` for incompatible compositions; `planguard verify` accepts
+  combined SQL; `traceimpact impact compose <candidate-ids...>` prints or emits
+  JSON and exits `10` for incompatible compositions; `traceimpact verify` accepts
   repeated `--candidate` and verifies the composed fix.
 - **Lock/throughput-aware verification:** static PostgreSQL DDL lock/rewrite
   risk assessment (lock mode, blocked reads/writes/DDL, rewrite, risk,
@@ -253,16 +291,16 @@ production-readiness sign-off remain pending.
   probes now record throughput (QPS) before/after and flag throughput
   regressions in trade-offs; results render lock risks, probe output and
   throughput changes.
-- **GitLab CI provider:** `planguard check` publishes a GitLab commit status
+- **GitLab CI provider:** `traceimpact check` publishes a GitLab commit status
   and an idempotent merge-request summary note (marker
-  `<!-- planguard:summary -->`) using stdlib HTTP; context detection from
-  GitLab CI variables; `ci.provider` accepts `gitlab`; `PLANGUARD_GITLAB_TOKEN`
+  `<!-- traceimpact:summary -->`) using stdlib HTTP; context detection from
+  GitLab CI variables; `ci.provider` accepts `gitlab`; `TRACEIMPACT_GITLAB_TOKEN`
   (or `GITLAB_TOKEN`/`GL_TOKEN`) supplies the token. GitHub and GitLab share a
   stdlib HTTP transport module.
-- **Packaging and release:** dynamic version from `planguard.version`
+- **Packaging and release:** dynamic version from `traceimpact.version`
   (`0.3.0`), PEP 639 license metadata (`License-Expression: MIT`,
   `license-files`), reporting templates and `LICENSE` shipped in the wheel,
-  `python -m planguard` entry point, and `.github/workflows/release.yml`:
+  `python -m traceimpact` entry point, and `.github/workflows/release.yml`:
   tag/version assertion, `python -m build`, `twine check`, wheel content and
   entry-point checks, clean-environment wheel install smoke tests on
   Ubuntu/Windows/macOS × Python 3.10/3.13, PyPI trusted publishing
@@ -277,7 +315,7 @@ production-readiness sign-off remain pending.
 
 ### Changed
 
-- `planguard verify` now reports DDL lock risks, probe results and
+- `traceimpact verify` now reports DDL lock risks, probe results and
   throughput-aware concurrency trade-offs; `--candidate` is repeatable and
   composes candidates.
 - `check` publishes to GitLab (commit status + idempotent MR note) when GitLab
@@ -285,7 +323,7 @@ production-readiness sign-off remain pending.
   local|none` and `ci.check_name` names the GitLab status as well.
 - Default generated configs add `csharp` to `code.languages` for C#/.NET
   projects.
-- Version bumped to `0.3.0` in package metadata, `planguard version`, API and
+- Version bumped to `0.3.0` in package metadata, `traceimpact version`, API and
   docs.
 
 ### Fixed
@@ -304,14 +342,14 @@ remain pending.
 
 ### Added
 
-- **Discovery/onboarding:** `planguard scan` (read-only project/framework/SQL/
+- **Discovery/onboarding:** `traceimpact scan` (read-only project/framework/SQL/
   embedded-SQL/migration/seed/DB-URL discovery, optional `--check-db` probe,
-  masked DSNs) and rewritten `planguard init` that generates a tailored
-  `planguard.yml`, auto-exports embedded Python SQL to
+  masked DSNs) and rewritten `traceimpact init` that generates a tailored
+  `traceimpact.yml`, auto-exports embedded Python SQL to
   `queries/discovered.sql`, and falls back to `queries/example.sql`.
   Framework/ORM detection: Django, Flask, FastAPI, SQLAlchemy, Alembic, Prisma,
   TypeORM, Sequelize, Knex, Drizzle, node-postgres, Rails, Go SQL.
-- **Change-impact engine:** `planguard impact analyze|list|show|candidates|
+- **Change-impact engine:** `traceimpact impact analyze|list|show|candidates|
   delete`; versioned schema catalog from ordered migrations, catalog diffing
   (recovering dropped-index table/columns/definition, type changes,
   constraints, renames), migration planning relative to base ref/explicit
@@ -323,7 +361,7 @@ remain pending.
   content-addressed impact ids; re-saving preserves candidate verification
   status; API endpoints for impacts, candidates, verifications and
   `POST /api/v1/impact/analyze`.
-- **Counterfactual verification:** `planguard verify` measures target queries
+- **Counterfactual verification:** `traceimpact verify` measures target queries
   before/after a fix in isolation, compares both states against the stored
   baseline, classifies per-query resolution/introduction, reports storage
   estimates/actual `pg_relation_size`, optional empirical write cost
@@ -332,10 +370,10 @@ remain pending.
   inconclusive`). External mode (`--allow-external`) is limited to reversible
   `CREATE INDEX`/`ANALYZE`, refuses `IF NOT EXISTS` when the index exists and
   drops created indexes.
-- **PR-aware CI:** `planguard check` (changed-query selection from migrations/
+- **PR-aware CI:** `traceimpact check` (changed-query selection from migrations/
   SQL/Python code, baseline comparison, reports, exit `10` on policy failure);
-  provider-neutral `planguard/ci/` layer with GitHub Checks API + idempotent PR
-  comment (`<!-- planguard:summary -->`, stdlib `urllib`), local/no-op
+  provider-neutral `traceimpact/ci/` layer with GitHub Checks API + idempotent PR
+  comment (`<!-- traceimpact:summary -->`, stdlib `urllib`), local/no-op
   fallback, `ci.provider`/`check_name`/`publish_check`/`publish_comment`/
   `changed_queries_only` config; composite action and reusable workflow
   default to `mode: check` with `checks: write`/`pull-requests: write`.
@@ -355,7 +393,7 @@ remain pending.
   first parameter set.
 - `ci.fail_on` is optional and falls back to `thresholds.gate_fail_on`; the
   generated config template shows it commented out.
-- `planguard compare` exits with the comparison that actually failed the
+- `traceimpact compare` exits with the comparison that actually failed the
   `--fail-on` policy when multiple dataset sizes are compared.
 - Demo configs use 40 iterations / 8 warmup; the healthy demo gates on
   `critical` (sub-millisecond queries on laptops jitter), the regression config
@@ -365,8 +403,8 @@ remain pending.
   from live relation stats and applies heuristic write overhead when no
   `--write-sql` is supplied.
 - Integration tests default to `postgresql://postgres@localhost:5432/postgres`
-  for `PLANGUARD_TEST_DATABASE_URL`; mutating tests use throw-away databases.
-- Version bumped to `0.2.0` across package metadata, `planguard version` and
+  for `TRACEIMPACT_TEST_DATABASE_URL`; mutating tests use throw-away databases.
+- Version bumped to `0.2.0` across package metadata, `traceimpact version` and
   the API.
 
 ### Removed
@@ -381,9 +419,9 @@ remain pending.
   so SQL or query names containing square brackets (for example the list of
   failing queries in a gate failure) are printed literally instead of being
   interpreted as console markup.
-- `planguard init --force` without `--database-url` no longer carries over a
+- `traceimpact init --force` without `--database-url` no longer carries over a
   stale database URL from the old config.
-- `planguard check --format json` / `--no-json` option handling fixed.
+- `traceimpact check --format json` / `--no-json` option handling fixed.
 - Git porcelain status parsing preserves the leading space of the first line
   (`.github/...` paths no longer become `github/...`); path normalisation keeps
   leading dots.
@@ -400,10 +438,10 @@ validated; final end-to-end acceptance testing pending.
 
 ### Added
 
-- **Core:** `planguard` CLI (`init`, `analyze`, `benchmark`, `compare`,
+- **Core:** `traceimpact` CLI (`init`, `analyze`, `benchmark`, `compare`,
   `gate`, `report`, `baseline list|save|show|delete|export|import`,
   `index recommend|test`, `workload profile|replay`, `code extract|map`,
-  `doctor`, `serve`, `version`), `planguard.yml` configuration with env
+  `doctor`, `serve`, `version`), `traceimpact.yml` configuration with env
   expansion, stable exit codes and domain error hierarchy.
 - **SQL:** statement splitter, query directives (`name`, `description`,
   `params`, `params-json`, `param-set`, `param`, `tag`), `:name` placeholder
@@ -429,7 +467,7 @@ validated; final end-to-end acceptance testing pending.
 - **Code attribution:** Python SQL extractor (raw DB-API, SQLAlchemy `text()`,
   Django `objects.raw()`, generic helpers, ORM builders) and qid/fingerprint
   mapping; diff attribution as a library API.
-- **API:** optional FastAPI app (`planguard serve`) for baselines, runs,
+- **API:** optional FastAPI app (`traceimpact serve`) for baselines, runs,
   comparisons, reports, analyze/compare/explain.
 - **Demo:** e-commerce schema with intentional missing indexes, simulated
   regression migration, fix migration, seed generator, queries, app and two
@@ -439,9 +477,9 @@ validated; final end-to-end acceptance testing pending.
   attribution, CLI, API) and live PostgreSQL integration suite.
 - **License:** MIT.
 
-[Unreleased]: https://github.com/planguard/planguard/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/planguard/planguard/releases/tag/v0.5.0
-[0.4.0]: https://github.com/planguard/planguard/releases/tag/v0.4.0
-[0.3.0]: https://github.com/planguard/planguard/releases/tag/v0.3.0
-[0.2.0]: https://github.com/planguard/planguard/releases/tag/v0.2.0
-[0.1.0]: https://github.com/planguard/planguard/releases/tag/v0.1.0
+[Unreleased]: https://github.com/OWNER/traceimpact/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.5.0
+[0.4.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.4.0
+[0.3.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.3.0
+[0.2.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.2.0
+[0.1.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.1.0

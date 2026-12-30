@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Contribution guide
-    url: https://github.com/planguard/planguard/blob/main/CONTRIBUTING.md
+    url: https://github.com/OWNER/traceimpact/blob/main/CONTRIBUTING.md
     about: Setup, coding standards, tests, contributor roadmap and good first issues.
   - name: Documentation
-    url: https://github.com/planguard/planguard/tree/main/docs
+    url: https://github.com/OWNER/traceimpact/tree/main/docs
     about: CLI, configuration, CI/CD, architecture, ORM support and project status.

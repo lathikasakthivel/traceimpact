@@ -7,20 +7,20 @@
 > original Stage 2/3 demo in `demo/`.
 
 The `demo/` directory contains a small e-commerce schema, a deterministic seed
-generator, a repository layer (`app.py`) and two PlanGuard configurations:
+generator, a repository layer (`app.py`) and two TraceImpact configurations:
 
 | File | Purpose |
 |---|---|
 | `demo/migrations/001_initial.sql` | Base schema (`customers`, `products`, `orders`, `order_items`) with **deliberately missing indexes**: no index on `orders(customer_id, created_at)`, no indexes on `order_items(order_id)` / `order_items(product_id)`, no trigram index on `products(name)`. Ships `idx_orders_status_created_at (status, created_at DESC)`, `idx_orders_created_at`, `idx_products_category`. |
 | `demo/migrations/002_regression.sql` | Simulates a risky PR: drops `idx_orders_status_created_at` and replaces it with a narrow `idx_orders_status (status)`. |
 | `demo/migrations/003_fix.sql` | The fix: restores `idx_orders_status_created_at`, drops `idx_orders_status`, adds the missing indexes (`orders(customer_id, created_at DESC)`, `order_items(order_id)`, `order_items(product_id)`, GIN trigram `products(name)`), then `ANALYZE`. |
-| `demo/seed.py` | Deterministic dataset generator (default 20,000 orders; `PLANGUARD_DATASET_SIZE` overrides). |
+| `demo/seed.py` | Deterministic dataset generator (default 20,000 orders; `TRACEIMPACT_DATASET_SIZE` overrides). |
 | `demo/queries.sql` | Six benchmark queries, two with parameter sweeps — 10 measured variants in total. |
-| `demo/app.py` | Runnable repository layer with the same six queries, tagged with `/* planguard:qid=<id> */`, used by `planguard code map`. |
-| `demo/planguard.yml` | Healthy configuration: all migrations (001–003), 40 iterations / 8 warmup, `isolation.mode: scratch`, gates on `critical`. |
-| `demo/planguard-regression.yml` | Regression configuration: same, but `migrations_exclude: ["003_fix.sql"]` and gates on `warning`. |
+| `demo/app.py` | Runnable repository layer with the same six queries, tagged with `/* traceimpact:qid=<id> */`, used by `traceimpact code map`. |
+| `demo/traceimpact.yml` | Healthy configuration: all migrations (001–003), 40 iterations / 8 warmup, `isolation.mode: scratch`, gates on `critical`. |
+| `demo/traceimpact-regression.yml` | Regression configuration: same, but `migrations_exclude: ["003_fix.sql"]` and gates on `warning`. |
 
-The generated `.planguard/` metadata store and `reports/` directory are
+The generated `.traceimpact/` metadata store and `reports/` directory are
 gitignored.
 
 ---
@@ -28,28 +28,28 @@ gitignored.
 ## Prerequisites
 
 - PostgreSQL 13+ (16 recommended) reachable with a role that has `CREATEDB`,
-  because the demo uses `scratch` isolation. Point `PLANGUARD_DATABASE_URL` at a
+  because the demo uses `scratch` isolation. Point `TRACEIMPACT_DATABASE_URL` at a
   maintenance database such as `postgres`:
 
   ```bash
-  export PLANGUARD_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+  export TRACEIMPACT_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
   ```
 
   With Docker you can start a disposable server instead:
 
   ```bash
-  docker run -d --name planguard-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16
-  export PLANGUARD_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+  docker run -d --name traceimpact-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16
+  export TRACEIMPACT_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
   ```
 
-- PlanGuard installed from this checkout (`pip install -e .`). See the
+- TraceImpact installed from this checkout (`pip install -e .`). See the
   [README](../README.md#installation).
 - Optional: `pg_trgm` (created by `001_initial.sql`) and `hypopg` for
   hypothetical-index verification. `pg_trgm` ships with PostgreSQL
   contrib packages; `hypopg` is not required (the demo passes `--no-hypopg`
   where noted).
 
-Each benchmark run creates a throw-away `planguard_<random>` database on that
+Each benchmark run creates a throw-away `traceimpact_<random>` database on that
 server, applies migrations 001–003 (or 001–002 for the regression config), runs
 `seed.py` against it with the dataset size, benchmarks, and drops it. Your own
 databases are untouched.
@@ -64,7 +64,7 @@ Run everything from `demo/`.
 
 ```bash
 cd demo
-planguard doctor
+traceimpact doctor
 ```
 
 `doctor` checks the config, database connectivity, optional extensions
@@ -74,7 +74,7 @@ checks report `WARN` without failing.
 ### 2. Capture a baseline on the healthy schema
 
 ```bash
-planguard benchmark --label main --format md -o reports/baseline.md
+traceimpact benchmark --label main --format md -o reports/baseline.md
 ```
 
 This benchmarks 10 query variants (6 queries; `order_history` has 3 parameter
@@ -89,29 +89,29 @@ longer (a few seconds for 20,000 orders); the benchmark itself is quick.
 ### 3. Pass the gate on the healthy schema
 
 ```bash
-planguard gate --baseline main
+traceimpact gate --baseline main
 ```
 
 Expected: **verdict PASS, exit code 0**. It benchmarks the same healthy schema
-again, compares against `main`, writes `reports/planguard-report.{html,json,md}`
+again, compares against `main`, writes `reports/traceimpact-report.{html,json,md}`
 (per `ci.report`, `ci.json_report`, `ci.markdown_report`) and exits `0`.
 
 You may see `WARN` findings or `noise` classifications on sub-millisecond
 queries: on a laptop, p95 swings of 20–30% are often just scheduling jitter.
 That is why the healthy demo config sets `gate_fail_on: critical` (and
 `ci.fail_on: critical`) — only large latency/buffer deltas or plan changes fail
-the gate. The comments in `demo/planguard.yml` explain this. Use a quiet
+the gate. The comments in `demo/traceimpact.yml` explain this. Use a quiet
 machine or more iterations if you want tighter numbers.
 
 ### 4. Simulate the regressing pull request
 
-`demo/planguard-regression.yml` excludes `003_fix.sql`, so the isolated
+`demo/traceimpact-regression.yml` excludes `003_fix.sql`, so the isolated
 database only gets migrations 001–002: the composite `(status, created_at)`
 index is replaced by a narrow `status`-only index and the four indexes from
 the fix migration are absent.
 
 ```bash
-planguard gate --config planguard-regression.yml --baseline main
+traceimpact gate --config traceimpact-regression.yml --baseline main
 ```
 
 Expected: **verdict FAIL, exit code 10**. Compared with the `main` baseline,
@@ -137,15 +137,15 @@ the two reports do not overwrite each other.
 To capture the console output as JSON (useful for CI):
 
 ```bash
-planguard gate --config planguard-regression.yml --baseline main --format json
+traceimpact gate --config traceimpact-regression.yml --baseline main --format json
 ```
 
 The exit code is still `10`; the report files are still written.
 
-### 5. Let PlanGuard recommend the missing indexes
+### 5. Let TraceImpact recommend the missing indexes
 
 ```bash
-planguard index recommend --config planguard-regression.yml --no-hypopg
+traceimpact index recommend --config traceimpact-regression.yml --no-hypopg
 ```
 
 `index recommend` prepares an isolated database from the config's migrations
@@ -161,9 +161,9 @@ regression schema it should identify five missing indexes:
 | `order_items` | `(order_id)` | btree | `customer_order_summary` join |
 | `products` | `(name)` | gin (`gin_trgm_ops`) | `product_search` leading-wildcard `ILIKE` |
 
-With the healthy config (`planguard index recommend` without
-`--config planguard-regression.yml`) the fix migration's indexes are present,
-so PlanGuard reports **0 recommendations** and lists the 12 existing indexes.
+With the healthy config (`traceimpact index recommend` without
+`--config traceimpact-regression.yml`) the fix migration's indexes are present,
+so TraceImpact reports **0 recommendations** and lists the 12 existing indexes.
 Redundancy detection only compares indexes with the same method (and skips
 primary/unique constraints and partial indexes), so the btree
 `products(category)` index is not treated as redundant with the GIN trigram
@@ -178,7 +178,7 @@ recommendations are heuristic only.
 ### 6. Test a candidate index (read benefit vs. write cost)
 
 ```bash
-planguard index test --config planguard-regression.yml --index 1 --iterations 15
+traceimpact index test --config traceimpact-regression.yml --index 1 --iterations 15
 ```
 
 `index test` creates the candidate index in a throw-away database, measures the
@@ -191,7 +191,7 @@ To measure write overhead empirically, pass a self-contained DML statement
 (no `:name` placeholders):
 
 ```bash
-planguard index test --config planguard-regression.yml --index 1 \
+traceimpact index test --config traceimpact-regression.yml --index 1 \
   --query-id "order_history#2" \
   --write-sql "INSERT INTO orders (customer_id, status, total) VALUES (1, 'paid', 10.0)" \
   --write-iterations 5
@@ -200,18 +200,18 @@ planguard index test --config planguard-regression.yml --index 1 \
 ### 7. Link benchmark queries to application code
 
 ```bash
-planguard code map
+traceimpact code map
 ```
 
 `code map` extracts SQL from `app.py` (Python AST, no database needed) and
-matches it to the benchmark queries by `/* planguard:qid=<id> */` tag first,
+matches it to the benchmark queries by `/* traceimpact:qid=<id> */` tag first,
 then by SQL fingerprint. All six demo queries map to `app.py`:
 
 ```bash
-planguard code map --json
+traceimpact code map --json
 ```
 
-Try `planguard code extract --json` to see every SQL-bearing call site that was
+Try `traceimpact code extract --json` to see every SQL-bearing call site that was
 found, including file, line, enclosing function/class, kind and fingerprint.
 
 ### 8. Workload profiling (optional)
@@ -220,8 +220,8 @@ If `pg_stat_statements` is available and preloaded, you can capture traffic
 from a real database and replay it:
 
 ```bash
-planguard workload profile --limit 30 -o workload.json
-planguard workload replay workload.json --concurrency 4 --iterations 1
+traceimpact workload profile --limit 30 -o workload.json
+traceimpact workload replay workload.json --concurrency 4 --iterations 1
 ```
 
 `workload profile` reads `pg_stat_statements`; `workload replay` prepares an
@@ -234,19 +234,19 @@ without the fix.
 ### 9. Inspect stored runs, comparisons and reports
 
 ```bash
-planguard baseline list --label main
-planguard report --comparison latest --format markdown -o reports/latest.md
+traceimpact baseline list --label main
+traceimpact report --comparison latest --format markdown -o reports/latest.md
 ```
 
-The metadata store at `demo/.planguard/planguard.db` holds baselines, label
+The metadata store at `demo/.traceimpact/traceimpact.db` holds baselines, label
 bindings, runs, comparisons, reports and (for impact/verification commands)
 impact records, fix candidates and verification results. Delete it (or the whole
-`demo/.planguard/` directory) to start over.
+`demo/.traceimpact/` directory) to start over.
 
 ### 10. Discover the project
 
 ```bash
-planguard scan --dir demo
+traceimpact scan --dir demo
 ```
 
 `scan` is read-only: it reports the detected project type (`raw-sql` for the
@@ -254,7 +254,7 @@ demo), `queries.sql` (6 queries), the embedded SQL calls in `app.py`,
 the three migrations with their parsed schema changes, and the seed script. It
 never executes application code and masks database credentials.
 
-`planguard init` uses the same discovery to generate a tailored `planguard.yml`
+`traceimpact init` uses the same discovery to generate a tailored `traceimpact.yml`
 and query file in a new project. In a project with embedded SQL and no query
 files it exports the discovered SQL to `queries/discovered.sql` (or falls back
 to `queries/example.sql` with `--example`).
@@ -262,10 +262,10 @@ to `queries/example.sql` with `--example`).
 ### 11. Analyse migration impact
 
 ```bash
-planguard impact analyze --config planguard-regression.yml \
+traceimpact impact analyze --config traceimpact-regression.yml \
   --migration migrations/002_regression.sql --no-code
-planguard impact list
-planguard impact candidates latest
+traceimpact impact list
+traceimpact impact candidates latest
 ```
 
 `002_regression.sql` drops `idx_orders_status_created_at (status, created_at)`
@@ -286,7 +286,7 @@ latest --json` is machine-readable.
 ### 12. Verify a fix candidate
 
 ```bash
-planguard verify --config planguard-regression.yml \
+traceimpact verify --config traceimpact-regression.yml \
   --candidate <restore-index-candidate-id>
 ```
 
@@ -305,7 +305,7 @@ You can also verify a SQL file directly. The demo fix migration restores the
 composite index, drops the narrow one and adds the missing indexes:
 
 ```bash
-planguard verify --config planguard-regression.yml \
+traceimpact verify --config traceimpact-regression.yml \
   --file migrations/003_fix.sql --format json
 ```
 
@@ -322,13 +322,13 @@ In `isolation.mode: none`, `verify` refuses to touch the target unless
 
 ### 13. Run the PR-aware check
 
-`planguard check` benchmarks only queries affected by the detected change set
+`traceimpact check` benchmarks only queries affected by the detected change set
 and compares them with the baseline. With no `--publish` and no GitHub token it
 runs in local mode and prints the summary:
 
 ```bash
-planguard check --config planguard-regression.yml --no-publish --format json
-planguard check --config planguard-regression.yml --all-queries --no-publish
+traceimpact check --config traceimpact-regression.yml --no-publish --format json
+traceimpact check --config traceimpact-regression.yml --all-queries --no-publish
 ```
 
 On a clean checkout `check` falls back to the full workload; `--all-queries`
@@ -338,16 +338,16 @@ check reports the regressions (`order_history`, `orders_by_status`,
 HTML/JSON/Markdown reports, prints the Markdown summary and exits `10`. With a
 GitHub token and the `checks: write` / `pull-requests: write` permissions it
 also creates/updates a Check run and one idempotent PR comment; on GitLab CI
-with `PLANGUARD_GITLAB_TOKEN` it posts a commit status and updates one MR note.
+with `TRACEIMPACT_GITLAB_TOKEN` it posts a commit status and updates one MR note.
 
 ### 14. Compose fixes and inspect schema drift
 
 ```bash
-planguard impact candidates latest --json
-planguard impact compose <restore-index-id> <create-index-id>
-planguard verify --config planguard-regression.yml \
+traceimpact impact candidates latest --json
+traceimpact impact compose <restore-index-id> <create-index-id>
+traceimpact verify --config traceimpact-regression.yml \
   --candidate <restore-index-id> --candidate <create-index-id>
-planguard drift --config planguard-regression.yml --replay --no-fail \
+traceimpact drift --config traceimpact-regression.yml --replay --no-fail \
   --format json -o reports/drift.json
 ```
 
@@ -409,9 +409,9 @@ explicit migration files.
 | `Isolation error` / `permission denied to create database` | The role lacks `CREATEDB`. Use a superuser, or set `isolation.mode: docker` (Docker running) or `none` with `--no-isolation`. |
 | `Isolation error` mentioning Docker | Docker daemon is not running. Start Docker Desktop / the daemon, or use `scratch`. |
 | Gate exits `0` on the healthy schema but shows `WARN` findings | Expected on jittery laptops with sub-millisecond queries; the healthy config gates on `critical`. |
-| Regression gate exits `0` | You probably ran it without `--config planguard-regression.yml`, or the baseline `main` was captured with the regression schema (it must be captured with the healthy config first). Delete `demo/.planguard/` and redo steps 2–4. |
+| Regression gate exits `0` | You probably ran it without `--config traceimpact-regression.yml`, or the baseline `main` was captured with the regression schema (it must be captured with the healthy config first). Delete `demo/.traceimpact/` and redo steps 2–4. |
 | `pg_trgm` extension missing | Install PostgreSQL contrib (`postgresql-contrib`) on the server, or remove the GIN recommendation path; `001_initial.sql` needs it. |
-| `index recommend` returns no recommendations on the regression config | Ensure you pass `--config planguard-regression.yml` and run from `demo/` (or pass `--queries`). |
+| `index recommend` returns no recommendations on the regression config | Ensure you pass `--config traceimpact-regression.yml` and run from `demo/` (or pass `--queries`). |
 | `verify` exits `10` with `partially_resolved` | The fix did not resolve every regression against the stored baseline. Inspect the per-query before/after evidence in the JSON output; the demo's `003_fix.sql` intentionally leaves residual regressions. |
 | `check` selects all queries instead of changed queries | The base ref is missing locally (shallow clone) or the working tree is clean. Fetch the base branch (`fetch-depth: 0` in CI) or pass `--base`; use `--all-queries` deliberately for a full check. |
 | `init` generated `queries/example.sql` instead of discovered SQL | No SQL files or embedded SQL were found; use `--write-queries`/`scan` to inspect what was discovered, or add query files and re-run `init --force`. |

@@ -1,7 +1,7 @@
 # Roadmap
 
-PlanGuard 0.5.0 delivers Stage 5 "application performance intelligence" on top
-of 0.4.0: opt-in request-scoped Python runtime capture (SQLAlchemy events,
+TraceImpact (formerly PlanGuard) 0.5.0 delivers Stage 5 "application performance
+intelligence" on top of 0.4.0: opt-in request-scoped Python runtime capture (SQLAlchemy events,
 DB-API proxy, Django `execute_wrapper`, WSGI/ASGI middleware), observed
 query-to-endpoint attribution, evidence-graded N+1 detection and
 quantification, request/DB correlation, before/after runtime capture
@@ -11,7 +11,7 @@ feasibility reviews (`docs/research/stage-5-*.md`) and the implementation
 report (`docs/stage-5-implementation-report.md`) record selection, deferred
 features and limitations.
 
-PlanGuard 0.4.0 delivered Stage 4: validated conservative ORM extraction with
+TraceImpact 0.4.0 delivered Stage 4: validated conservative ORM extraction with
 runtime evidence, advanced PostgreSQL schema/dependency modeling with surfaced
 uncertainty, reproducible benchmark profiles and environment metadata,
 statistical uncertainty/comparability handling, first-run onboarding/diagnostics,
@@ -21,12 +21,15 @@ contributor docs/templates/ADRs and an updated competitive analysis.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for good-first-issues and future
 extension points, [docs/project-status.md](docs/project-status.md) for the
 implemented/deferred inventory, and
-[docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md)
-for local acceptance evidence, documented limitations and the remaining
-external release checks (Docker/HypoPG/live CI/PyPI). This remains an alpha
-release and is not a production-readiness claim.
+[docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md),
+[docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md)
+and [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md)
+for local acceptance evidence, the rename/compatibility migration, documented
+limitations and the remaining external release checks
+(Docker/HypoPG/live CI/PyPI). This remains an alpha release and is not a
+production-readiness claim.
 
-PlanGuard 0.3.0 delivered the Stage 3 loop for PostgreSQL on top of 0.2.0:
+TraceImpact 0.3.0 delivered the Stage 3 loop for PostgreSQL on top of 0.2.0:
 capture plans, benchmark in isolation, version baselines, detect and explain
 regressions, advise and test indexes, attribute queries to code (including ORM
 builder reconstruction and C#), profile/replay workload, gate CI, discover
@@ -161,11 +164,11 @@ For what already exists and what is deliberately deferred in 0.3.0, see
   a small local UI for browsing baselines, runs and comparisons.
 - **Ecosystem integrations** — GitHub App/bot (optional), GitLab merge-request
   widget, pre-commit hook for schema/query linting, Terraform/Ansible hooks
-  that run `planguard gate`/`check` on migration PRs. (GitHub Checks + PR
+  that run `traceimpact gate`/`check` on migration PRs. (GitHub Checks + PR
   comment publishing is delivered in 0.2.0 `check` mode; GitLab commit statuses
   and MR notes are delivered in 0.3.0.)
 - **Extensible rule packs** — user-defined diagnostic thresholds/rules and
-  organisation-specific regression policies in `planguard.yml`.
+  organisation-specific regression policies in `traceimpact.yml`.
 
 ---
 

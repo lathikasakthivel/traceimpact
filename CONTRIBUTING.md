@@ -1,6 +1,6 @@
-# Contributing to PlanGuard
+# Contributing to TraceImpact
 
-Thanks for considering a contribution. PlanGuard is an open-source, local-first
+Thanks for considering a contribution. TraceImpact is an open-source, local-first
 PostgreSQL performance engineering platform; contributions of code, tests, docs,
 fixtures, bug reports and design feedback are welcome. Participants are
 expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
@@ -23,12 +23,12 @@ expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 ## Getting started
 
 ```bash
-git clone <your-plan-guard-checkout> planguard
-cd planguard
+git clone <your-checkout-url> traceimpact
+cd traceimpact
 python -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev,api]"
-python -m pyflakes src/planguard tests
+python -m pyflakes src/traceimpact tests
 python -m pytest -o addopts="" -q -m "not integration"
 ```
 
@@ -36,14 +36,16 @@ Integration tests need a reachable PostgreSQL with `CREATEDB`:
 
 ```bash
 # Linux/macOS
-export PLANGUARD_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+export TRACEIMPACT_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
 # Windows PowerShell
-$env:PLANGUARD_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/postgres"
+$env:TRACEIMPACT_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/postgres"
 python -m pytest -o addopts="" -q -m integration tests/integration
 ```
 
-The integrations create and drop their own `planguard_it_*` databases; never
-point them at a database server you do not own. Absolute paths from a config
+The integrations create and drop their own `traceimpact_it_*` databases; never
+point them at a database server you do not own. `PLANGUARD_TEST_DATABASE_URL`
+is also accepted as a legacy alias for `TRACEIMPACT_TEST_DATABASE_URL`.
+Absolute paths from a config
 file are resolved against the config directory, so all commands work from any
 shell.
 
@@ -58,13 +60,13 @@ You do not need to write database internals to help:
 - **Docs and runbooks:** fix unclear steps, add Windows/Linux/macOS examples,
   or improve error/troubleshooting pages.
 - **Fixtures:** add realistic SQL/migration/plan fixtures with tests (for
-  example a PostgreSQL pattern PlanGuard models incorrectly).
+  example a PostgreSQL pattern TraceImpact models incorrectly).
 - **Diagnostics:** add a SQL anti-pattern or plan diagnostic with tests.
 - **ORM extraction:** add a supported builder pattern *with* a runtime
   comparison where available, or add a refusal test for an ambiguous pattern.
 - **Adapters / CI providers:** implement an extension against an existing
   interface.
-- **Issues:** report bugs with `planguard doctor` output, redacted config and
+- **Issues:** report bugs with `traceimpact doctor` output, redacted config and
   exit codes using the issue templates.
 
 ### Good first issues
@@ -74,15 +76,15 @@ Open an issue (or comment on an existing one) before larger changes.
 
 | Area | Starter task | Where to start |
 |---|---|---|
-| SQL patterns | Add a sqlglot AST anti-pattern rule plus unit test and docs table row. | `src/planguard/sql/patterns.py`, `tests/unit/test_sql_patterns.py` |
-| Plan diagnostics | Add a plan-rule diagnostic with an evidence dict and fixture. | `src/planguard/analysis/diagnostics.py`, `tests/unit/test_diagnostics.py` |
-| Index advisor | Improve composite-column ordering or add a coverage test for expression/partial indexes. | `src/planguard/analysis/index_advisor.py`, `tests/unit/test_index_advisor.py` |
-| ORM extraction | Support another safe SQLAlchemy/Django/EF Core read pattern with a refusal test for the nearest ambiguous case. | `src/planguard/code_attribution/extractor.py`, `tests/fixtures/orm/` |
-| Schema modeling | Add a DDL pattern fixture (partition bound, generated column, constraint detail) and assert catalog output. | `src/planguard/impact/catalog.py`, `src/planguard/sql/dependencies.py` |
-| Benchmark reproducibility | Add a statistical edge-case test for sample sufficiency/noise/CI behaviour. | `src/planguard/analysis/statistics.py`, `tests/unit/test_reproducibility.py` |
-| Onboarding | Improve a platform-specific next step or connection error hint with a test. | `src/planguard/discovery.py`, `tests/unit/test_onboarding.py` |
+| SQL patterns | Add a sqlglot AST anti-pattern rule plus unit test and docs table row. | `src/traceimpact/sql/patterns.py`, `tests/unit/test_sql_patterns.py` |
+| Plan diagnostics | Add a plan-rule diagnostic with an evidence dict and fixture. | `src/traceimpact/analysis/diagnostics.py`, `tests/unit/test_diagnostics.py` |
+| Index advisor | Improve composite-column ordering or add a coverage test for expression/partial indexes. | `src/traceimpact/analysis/index_advisor.py`, `tests/unit/test_index_advisor.py` |
+| ORM extraction | Support another safe SQLAlchemy/Django/EF Core read pattern with a refusal test for the nearest ambiguous case. | `src/traceimpact/code_attribution/extractor.py`, `tests/fixtures/orm/` |
+| Schema modeling | Add a DDL pattern fixture (partition bound, generated column, constraint detail) and assert catalog output. | `src/traceimpact/impact/catalog.py`, `src/traceimpact/sql/dependencies.py` |
+| Benchmark reproducibility | Add a statistical edge-case test for sample sufficiency/noise/CI behaviour. | `src/traceimpact/analysis/statistics.py`, `tests/unit/test_reproducibility.py` |
+| Onboarding | Improve a platform-specific next step or connection error hint with a test. | `src/traceimpact/discovery.py`, `tests/unit/test_onboarding.py` |
 | Demo | Extend the e-commerce demo with another realistic query or migration scenario. | `demo/ecommerce/` |
-| CI providers | Document or implement another provider behind the `CiProvider` interface. | `src/planguard/ci/`, `docs/ci-cd.md` |
+| CI providers | Document or implement another provider behind the `CiProvider` interface. | `src/traceimpact/ci/`, `docs/ci-cd.md` |
 
 ### Future extension points
 
@@ -107,14 +109,14 @@ Open an issue (or comment on an existing one) before larger changes.
 
 Open an issue with the bug report template. Include:
 
-- PlanGuard version (`planguard --version`), Python version, PostgreSQL version
+- TraceImpact version (`traceimpact --version`), Python version, PostgreSQL version
   and OS;
-- the command you ran and the `planguard.yml` section involved (redact
+- the command you ran and the `traceimpact.yml` section involved (redact
   credentials);
 - the full error message / exit code, and the relevant report or JSON output
   (redact any sensitive SQL or data);
 - whether `isolation.mode` was `scratch`, `docker` or `none`;
-- `planguard doctor` output and the query's directives.
+- `traceimpact doctor` output and the query's directives.
 
 If a benchmark result looks wrong, include whether the query has side effects
 outside a transaction (sequence calls, `pg_notify`, foreign functions, ...).
@@ -137,7 +139,7 @@ local-first extensions are preferred.
 1. Fork the repository and create a topic branch.
 2. Add or update tests for the behaviour you change (unit tests for logic,
    integration tests where PostgreSQL behaviour matters).
-3. Run `python -m pyflakes src/planguard tests`, the unit tests and — when
+3. Run `python -m pyflakes src/traceimpact tests`, the unit tests and — when
    PostgreSQL is available — the integration tests.
 4. Update the relevant docs (`README.md`, `docs/*.md`), and add an entry under
    `Unreleased` in `CHANGELOG.md`. Add an ADR for decisions affecting module
@@ -150,7 +152,7 @@ local-first extensions are preferred.
 
 - Python 3.10+ syntax, `from __future__ import annotations`, type hints on
   public functions.
-- Use the existing error hierarchy (`PlanGuardError` subclasses) with a clear
+- Use the existing error hierarchy (`TraceImpactError` subclasses) with a clear
   message and, where helpful, a `hint=`.
 - Pydantic v2 models for config and data crossing boundaries. Config sections
   use `extra="forbid"`; new config fields need a default and documentation.
@@ -164,8 +166,8 @@ local-first extensions are preferred.
 - Match the style of the surrounding module; keep functions small and pure
   where practical, especially in `analysis/` and `sql/`.
 - Add docstrings for new modules and non-obvious functions.
-- Do not commit generated artifacts (`.planguard/`, `reports/`,
-  `planguard-report.*` are gitignored).
+- Do not commit generated artifacts (`.traceimpact/`, `reports/`,
+  `traceimpact-report.*` are gitignored).
 
 ### Commit messages
 
@@ -186,7 +188,7 @@ for checklists and the files to touch.
 
 ## Security
 
-PlanGuard runs locally and never uploads source code, SQL or plans. If you
+TraceImpact runs locally and never uploads source code, SQL or plans. If you
 find a security issue, report it privately to the maintainers. Redact
 credentials in all public reports and examples.
 

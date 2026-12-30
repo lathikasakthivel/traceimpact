@@ -1,23 +1,34 @@
-# PlanGuard
+# TraceImpact
 
-**Open-source, local-first PostgreSQL performance engineering platform.**
-PlanGuard captures execution plans, benchmarks queries in isolated databases,
-detects performance regressions with statistical evidence, explains *why* they
-happened, recommends and tests indexes, and turns all of it into a CI/CD gate.
+**Application & Database Performance Intelligence**
+
+**Trace every query. Understand every impact.**
+
+TraceImpact is an open-source, local-first PostgreSQL performance intelligence
+platform. It captures execution plans, benchmarks queries in isolated
+databases, detects performance regressions with statistical evidence, explains
+*why* they happened, recommends and tests indexes, and turns all of it into a
+CI/CD gate. The workflow is **Change → Impact → Evidence → Verification**.
 
 Everything runs on your machine. There is no mandatory SaaS, no upload, and
-the only metadata store is a SQLite file in your project (`.planguard/planguard.db`).
+the only metadata store is a SQLite file in your project
+(`.traceimpact/traceimpact.db`).
 
-> **Project status:** `0.5.0` (alpha). Stage 5 implementation and local
-> acceptance testing are complete with documented limitations; see
-> [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md)
+> **Project status:** `0.5.0` (alpha). Stage 5 implementation, historical
+> PlanGuard acceptance testing and post-rename TraceImpact local validation are
+> complete with documented limitations; the PlanGuard → TraceImpact rename,
+> compatibility shim, non-destructive migration command and API/release
+> hardening are implemented. See [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md),
+> [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md),
+> [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md)
 > and [docs/project-status.md](docs/project-status.md). Live Docker/HypoPG,
 > GitHub/GitLab publishing, hosted CI and PyPI publication remain unverified
-> externally.
+> externally; public repository identity and PyPI ownership must be confirmed
+> before any push or publish.
 
 ---
 
-## Why PlanGuard?
+## Why TraceImpact?
 
 Query performance regressions usually reach production silently: a migration
 drops an index, a query changes shape, a parameter value triggers a different
@@ -25,9 +36,9 @@ plan, and nobody notices until p95 latency doubles. `EXPLAIN` output is
 transient, benchmark scripts are ad hoc, and CI pipelines rarely know what the
 queries used to cost.
 
-PlanGuard closes that loop:
+TraceImpact closes that loop:
 
-| Stage | What PlanGuard does |
+| Stage | What TraceImpact does |
 |---|---|
 | **Capture** | Normalises PostgreSQL `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` output into a database-agnostic **PlanIR** tree. |
 | **Benchmark** | Runs queries with warmup, repeated timed iterations, named sampling profiles (`quick`/`standard`/`thorough`), warm/cold session cache policy, environment metadata, optional concurrency and dataset scaling, in a scratch database, an ephemeral Docker container, or an external database. |
@@ -36,29 +47,29 @@ PlanGuard closes that loop:
 | **Compare** | Combines latency delta, buffer reads, plan-structure changes and estimate errors into a 0–100 regression score, backed by Welch's t-test, Mann-Whitney U, Cohen's d, bootstrap confidence intervals, noise/sample-sufficiency checks and environment comparability warnings. |
 | **Explain** | Layered causality: plan-level → operator-level → statistical → code/commit attribution. |
 | **Optimise** | Index advisor with composite/GIN/join-key heuristics, HypoPG verification when installed, redundancy detection, and isolated `index test` for read benefit vs. write overhead. |
-| **Gate** | `planguard gate` runs the benchmark, compares against a baseline, writes HTML/JSON/Markdown reports and exits with a stable code for CI. |
-| **Discover** | `planguard scan` / `planguard init` inspect the project (frameworks, SQL files, embedded SQL, migrations, seeds, PostgreSQL URLs) without executing code or modifying databases. |
-| **Attribute** | Extracts SQL from Python and C# source, reconstructs representative PostgreSQL SQL from SQLAlchemy, Django QuerySet and EF Core LINQ builder chains, and maps it to benchmark queries by `planguard:qid` tag or SQL fingerprint. |
-| **Impact** | `planguard impact` builds versioned schema catalogs from migrations (advanced PostgreSQL DDL, composite/partial/expression/covering indexes, constraints, generated columns, partitions, views, sequences; dynamic/conditional SQL annotated as notes), separates confirmed from inferred dependency columns, diffs them, attributes code/SQL/schema changes to affected queries, ranks re-benchmarking priority and proposes fix candidates. |
-| **Drift** | `planguard drift` introspects a live PostgreSQL schema (or an isolated migration replay) and compares it with the migration-defined catalog, reporting missing/extra indexes, columns, constraints and type changes. |
-| **Verify** | `planguard verify` measures a candidate fix (or several composed candidates) before/after in isolation, compares both against the stored baseline and reports read benefit plus write/storage/lock-contention/throughput trade-offs. |
-| **PR check** | `planguard check` benchmarks only changed/affected queries, compares against the target branch baseline, and publishes a GitHub Check run + idempotent PR comment or a GitLab commit status + idempotent MR note (or a local summary). |
+| **Gate** | `traceimpact gate` runs the benchmark, compares against a baseline, writes HTML/JSON/Markdown reports and exits with a stable code for CI. |
+| **Discover** | `traceimpact scan` / `traceimpact init` inspect the project (frameworks, SQL files, embedded SQL, migrations, seeds, PostgreSQL URLs) without executing code or modifying databases. |
+| **Attribute** | Extracts SQL from Python and C# source, reconstructs representative PostgreSQL SQL from SQLAlchemy, Django QuerySet and EF Core LINQ builder chains, and maps it to benchmark queries by `traceimpact:qid` tag or SQL fingerprint. |
+| **Impact** | `traceimpact impact` builds versioned schema catalogs from migrations (advanced PostgreSQL DDL, composite/partial/expression/covering indexes, constraints, generated columns, partitions, views, sequences; dynamic/conditional SQL annotated as notes), separates confirmed from inferred dependency columns, diffs them, attributes code/SQL/schema changes to affected queries, ranks re-benchmarking priority and proposes fix candidates. |
+| **Drift** | `traceimpact drift` introspects a live PostgreSQL schema (or an isolated migration replay) and compares it with the migration-defined catalog, reporting missing/extra indexes, columns, constraints and type changes. |
+| **Verify** | `traceimpact verify` measures a candidate fix (or several composed candidates) before/after in isolation, compares both against the stored baseline and reports read benefit plus write/storage/lock-contention/throughput trade-offs. |
+| **PR check** | `traceimpact check` benchmarks only changed/affected queries, compares against the target branch baseline, and publishes a GitHub Check run + idempotent PR comment or a GitLab commit status + idempotent MR note (or a local summary). |
 | **Workload** | Profiles real traffic from `pg_stat_statements` and replays it with concurrency. |
 | **Runtime** | Opt-in Python instrumentation observes queries per application request (SQLAlchemy events, DB-API proxy, Django `execute_wrapper`, WSGI/ASGI middleware), detects and quantifies N+1 patterns, maps observed queries to endpoints, correlates request and DB time, and compares before/after captures with evidence. |
 
 ---
 
-## How PlanGuard compares
+## How TraceImpact compares
 
-PlanGuard overlaps with several established tools, and that overlap is real.
+TraceImpact overlaps with several established tools, and that overlap is real.
 The differentiation is the integrated pre-merge workflow, not branding:
 
-| Tool category | Examples | Overlap | Where PlanGuard differs |
+| Tool category | Examples | Overlap | Where TraceImpact differs |
 |---|---|---|---|
-| Plan visualisation / EXPLAIN analysis | pgMustard, explain.depesz, PEV2 | Read and explain a single PostgreSQL plan | PlanGuard stores baselines, scores regressions statistically and runs pre-merge in isolation. |
-| Production monitoring and index advice | pganalyze, PoWA, pg_stat_statements dashboards | Observe real production queries and recommend indexes | PlanGuard works on the change set before merge, attributes code/SQL/schema changes to queries and verifies candidate fixes counterfactually. |
-| SQL regression benchmarks | RegreSQL | Run SQL query suites and compare results/timings | PlanGuard adds plan-aware regression scoring, causality, parameter sweeps, baselines, CI gating and migration impact. |
-| Query drift / SQL linters | QueryDrift, Praxion, SQLFluff-style tools | Detect changed or risky SQL statically | PlanGuard measures real execution plans and ties changed migrations/code to affected queries with measured before/after evidence. |
+| Plan visualisation / EXPLAIN analysis | pgMustard, explain.depesz, PEV2 | Read and explain a single PostgreSQL plan | TraceImpact stores baselines, scores regressions statistically and runs pre-merge in isolation. |
+| Production monitoring and index advice | pganalyze, PoWA, pg_stat_statements dashboards | Observe real production queries and recommend indexes | TraceImpact works on the change set before merge, attributes code/SQL/schema changes to queries and verifies candidate fixes counterfactually. |
+| SQL regression benchmarks | RegreSQL | Run SQL query suites and compare results/timings | TraceImpact adds plan-aware regression scoring, causality, parameter sweeps, baselines, CI gating and migration impact. |
+| Query drift / SQL linters | QueryDrift, Praxion, SQLFluff-style tools | Detect changed or risky SQL statically | TraceImpact measures real execution plans and ties changed migrations/code to affected queries with measured before/after evidence. |
 
 Technically defensible capabilities in 0.5.0:
 
@@ -109,33 +120,38 @@ Technically defensible capabilities in 0.5.0:
 
 ## Installation
 
-The intended installed workflow is:
+The preferred install command once the first PyPI release is published is:
 
 ```bash
-pip install planguard
-planguard init
-planguard scan
-planguard benchmark --label main
-planguard check --baseline main
+pip install traceimpact
+traceimpact init
+traceimpact scan
+traceimpact benchmark --label main
+traceimpact check --baseline main
 ```
 
 Releases are built and published from version tags (`v*`) by
-`.github/workflows/release.yml` using PyPI trusted publishing and `pypa/gh-action-pypi-publish`.
-Once a release tag has been published, install from PyPI:
+`.github/workflows/release.yml` using PyPI trusted publishing with actions
+pinned to immutable commit SHAs.
+**PyPI publication is pending separate explicit approval and trusted-publisher
+setup; the `traceimpact` name returned HTTP 404 (not found) during local
+availability checks, which is not proof of ownership.** Once a release tag has
+been published, install from PyPI:
 
 ```bash
-python -m pip install planguard            # core CLI + library
-python -m pip install "planguard[api]"     # + optional local REST API (FastAPI/uvicorn)
-python -m pip install "planguard[dev]"     # + pytest / coverage / pyflakes
+python -m pip install traceimpact            # core CLI + library
+python -m pip install "traceimpact[api]"     # + optional local REST API (FastAPI/uvicorn)
+python -m pip install "traceimpact[dev]"     # + pytest / coverage / pyflakes
 ```
 
 The release workflow has been authored and validated locally (sdist/wheel build,
 wheel content checks, clean-venv smoke tests), but it has not yet run on
-GitHub/PyPI. Until the first release is published, install from a source checkout:
+GitHub/PyPI. Until the first release is published, install from a source checkout
+(replace `<your-checkout-url>` with your fork/checkout):
 
 ```bash
-git clone <your-plan-guard-checkout> planguard
-cd planguard
+git clone <your-checkout-url> traceimpact
+cd traceimpact
 python -m pip install -e .            # core CLI + library
 python -m pip install -e ".[api]"     # + optional local REST API (FastAPI/uvicorn)
 python -m pip install -e ".[dev]"     # + pytest / coverage / pyflakes
@@ -144,13 +160,34 @@ python -m pip install -e ".[dev]"     # + pytest / coverage / pyflakes
 Verify the install:
 
 ```bash
-planguard --version
-python -m planguard --version
-planguard doctor
+traceimpact --version
+python -m traceimpact --version
+traceimpact doctor
 ```
 
-`planguard` is a normal Python package (`src/planguard/`) and can also be used
-as a library (`from planguard.analysis.regression import compare_run`).
+`traceimpact` is a normal Python package (`src/traceimpact/`) and can also be used
+as a library (`from traceimpact.analysis.regression import compare_run`).
+
+### Upgrading from PlanGuard
+
+TraceImpact `0.5.0` is the renamed continuation of PlanGuard. Existing
+`planguard` imports, CLI invocation, configuration filenames, local
+`.planguard/` state, `PLANGUARD_*` environment variables, `/* planguard:qid=... */`
+tags and `<!-- planguard:summary -->` markers remain accepted as deprecated
+compatibility aliases. New installs should use the canonical TraceImpact names.
+
+Run the non-destructive migration command in an existing project (it copies
+legacy config/state to canonical locations, never deletes originals and never
+overwrites existing TraceImpact files):
+
+```bash
+traceimpact migrate --dry-run    # report what would be copied
+traceimpact migrate              # copy legacy config/state (idempotent)
+traceimpact doctor               # verify config, state and database
+```
+
+See [docs/migration.md](docs/migration.md) for what is compatible, the exact
+migration behaviour, manual migration and rollback/recovery steps.
 
 ---
 
@@ -159,48 +196,48 @@ as a library (`from planguard.analysis.regression import compare_run`).
 ```bash
 # 1. Inspect the project (read-only): frameworks, queries, migrations, seed, DB URL
 cd my-project
-planguard scan --check-db
+traceimpact scan --check-db
 
-# 2. Generate a tailored planguard.yml and query file (auto-exports embedded SQL
+# 2. Generate a tailored traceimpact.yml and query file (auto-exports embedded SQL
 #    when no query files exist)
-planguard init --database-url postgresql://user:pass@localhost:5432/mydb
+traceimpact init --database-url postgresql://user:pass@localhost:5432/mydb
 
 # 3. Review the generated config and queries, then capture a baseline
 #    (isolated scratch database by default; see docs/configuration.md)
-planguard benchmark --label main
+traceimpact benchmark --label main
 
 # 4. Check connectivity, extensions and tooling
-planguard doctor
+traceimpact doctor
 
 # 5. Local/PR check: benchmark affected queries and compare with the baseline
-planguard check --baseline main
+traceimpact check --baseline main
 
 # 6. Analyse the impact of a migration or code change and verify a fix candidate
-planguard impact analyze --migration migrations/002_regression.sql
-planguard impact candidates latest
-planguard verify --file migrations/003_fix.sql
+traceimpact impact analyze --migration migrations/002_regression.sql
+traceimpact impact candidates latest
+traceimpact verify --file migrations/003_fix.sql
 
 # 7. Compose fix candidates and check a live schema for drift
-planguard impact compose <candidate-id-1> <candidate-id-2>
-planguard verify --candidate <candidate-id-1> --candidate <candidate-id-2>
-planguard drift --replay
+traceimpact impact compose <candidate-id-1> <candidate-id-2>
+traceimpact verify --candidate <candidate-id-1> --candidate <candidate-id-2>
+traceimpact drift --replay
 
 # 8. Runtime evidence from an instrumented application
-planguard runtime analyze capture.json
-planguard runtime compare before.json after.json
+traceimpact runtime analyze capture.json
+traceimpact runtime compare before.json after.json
 ```
 
-`planguard init` and `planguard scan` never execute application code or modify
-a database. `planguard check` and `planguard gate` exit `10` when regressions
-exceed the configured policy; `planguard verify` exits `10` when a fix is only
-partially resolved, not resolved or makes things worse; `planguard drift` exits
+`traceimpact init` and `traceimpact scan` never execute application code or modify
+a database. `traceimpact check` and `traceimpact gate` exit `10` when regressions
+exceed the configured policy; `traceimpact verify` exits `10` when a fix is only
+partially resolved, not resolved or makes things worse; `traceimpact drift` exits
 `10` when the live/replayed schema differs from the migration-defined one
 (unless `--no-fail`).
 
-`planguard benchmark` runs inside an isolated database by default: with
+`traceimpact benchmark` runs inside an isolated database by default: with
 `isolation.mode: scratch` (default) it creates a throw-away database on the same
 server, applies `migrations_dir`, runs `seed_script`/`seed_sql`, benchmarks, and
-drops it afterwards. PlanGuard **never** mutates a non-isolated target database
+drops it afterwards. TraceImpact **never** mutates a non-isolated target database
 unless you explicitly opt in (`isolation.mode: none` plus
 `benchmarks.setup_target: true`).
 
@@ -212,12 +249,12 @@ capture/compare workflow. Runbook and expected results:
 
 ```bash
 cd demo/ecommerce
-export PLANGUARD_DATABASE_URL=postgresql://postgres@localhost:5432/postgres
-planguard doctor --config planguard.yml
-planguard scan --dir . --check-db
-planguard benchmark --config planguard.yml --label main
-planguard check --config planguard.yml --baseline main --all-queries --no-publish
-planguard gate --config planguard-regression.yml --baseline main   # exit 10
+export TRACEIMPACT_DATABASE_URL=postgresql://postgres@localhost:5432/postgres
+traceimpact doctor --config traceimpact.yml
+traceimpact scan --dir . --check-db
+traceimpact benchmark --config traceimpact.yml --label main
+traceimpact check --config traceimpact.yml --baseline main --all-queries --no-publish
+traceimpact gate --config traceimpact-regression.yml --baseline main   # exit 10
 ```
 
 For the original demo with an intentionally bad query workload, a simulated
@@ -225,17 +262,17 @@ regression migration and a fix, see the [demo](docs/demo.md):
 
 ```bash
 cd demo
-export PLANGUARD_DATABASE_URL=postgresql://postgres@localhost:5432/postgres
-planguard scan
-planguard benchmark --label main                 # healthy schema (migrations 001-003)
-planguard gate --baseline main                   # passes
-planguard gate --config planguard-regression.yml --baseline main   # fails, exit code 10
-planguard impact analyze --config planguard-regression.yml \
+export TRACEIMPACT_DATABASE_URL=postgresql://postgres@localhost:5432/postgres
+traceimpact scan
+traceimpact benchmark --label main                 # healthy schema (migrations 001-003)
+traceimpact gate --baseline main                   # passes
+traceimpact gate --config traceimpact-regression.yml --baseline main   # fails, exit code 10
+traceimpact impact analyze --config traceimpact-regression.yml \
   --migration migrations/002_regression.sql --no-code
-planguard verify --config planguard-regression.yml --file migrations/003_fix.sql
-planguard check --config planguard-regression.yml --all-queries --no-publish
-planguard index recommend --config planguard-regression.yml
-planguard code map
+traceimpact verify --config traceimpact-regression.yml --file migrations/003_fix.sql
+traceimpact check --config traceimpact-regression.yml --all-queries --no-publish
+traceimpact index recommend --config traceimpact-regression.yml
+traceimpact code map
 ```
 
 ---
@@ -244,26 +281,27 @@ planguard code map
 
 | Command | Purpose |
 |---|---|
-| `planguard init` | Inspect the project and generate `planguard.yml` plus queries (auto-exports embedded SQL, or an example file). |
-| `planguard scan` | Read-only project/PostgreSQL discovery: frameworks, query files, embedded SQL, migrations, seed data, DB URL candidates. |
-| `planguard analyze` | Capture plans, measure queries, diagnose plans + SQL patterns; optional `--index`. |
-| `planguard benchmark` | Benchmark queries and store the run + baselines (`--label main`). |
-| `planguard compare` | Benchmark (or load `--run`) and compare against a baseline. |
-| `planguard gate` | CI gate: benchmark the full workload → compare → write reports → exit non-zero on regression. |
-| `planguard check` | PR/local check: change-impact analysis, changed-query selection, benchmark, compare, GitHub Check/PR comment or GitLab commit status/MR note (or local summary). |
-| `planguard impact analyze\|list\|show\|candidates\|compose\|delete` | Persistent, version-aware change-impact analysis, fix candidates and candidate composition. |
-| `planguard drift` | Compare migration-defined schema with a live PostgreSQL schema (or an isolated `--replay`). |
-| `planguard verify` | Counterfactual fix verification: before/after measurement vs baseline (single or composed fixes) plus write/storage/lock/throughput trade-offs. |
-| `planguard report` | Render HTML/JSON/Markdown/terminal reports from stored runs/comparisons. |
-| `planguard baseline list\|save\|show\|delete\|export\|import` | Manage labelled, content-addressed baselines. |
-| `planguard index recommend` | Missing-index recommendations, redundancy detection, optional HypoPG verification. |
-| `planguard index test` | Measure a candidate index's read benefit and write overhead in isolation. |
-| `planguard workload profile\|replay` | Capture `pg_stat_statements` traffic and replay it with concurrency. |
-| `planguard runtime analyze\|compare` | Analyze request-scoped runtime captures for N+1 patterns and endpoint attribution; compare before/after captures with evidence. |
-| `planguard code extract\|map` | Extract SQL from application code and map benchmark queries to it. |
-| `planguard doctor` | Check config, database, extensions, Docker, git and metadata store. |
-| `planguard serve` | Start the optional local REST API (`pip install -e ".[api]"`). |
-| `planguard version` | Print the version. |
+| `traceimpact init` | Inspect the project and generate `traceimpact.yml` plus queries (auto-exports embedded SQL, or an example file). |
+| `traceimpact migrate` | Non-destructively copy legacy PlanGuard config/state to canonical TraceImpact locations (`--dry-run`, `--json`). |
+| `traceimpact scan` | Read-only project/PostgreSQL discovery: frameworks, query files, embedded SQL, migrations, seed data, DB URL candidates. |
+| `traceimpact analyze` | Capture plans, measure queries, diagnose plans + SQL patterns; optional `--index`. |
+| `traceimpact benchmark` | Benchmark queries and store the run + baselines (`--label main`). |
+| `traceimpact compare` | Benchmark (or load `--run`) and compare against a baseline. |
+| `traceimpact gate` | CI gate: benchmark the full workload → compare → write reports → exit non-zero on regression. |
+| `traceimpact check` | PR/local check: change-impact analysis, changed-query selection, benchmark, compare, GitHub Check/PR comment or GitLab commit status/MR note (or local summary). |
+| `traceimpact impact analyze\|list\|show\|candidates\|compose\|delete` | Persistent, version-aware change-impact analysis, fix candidates and candidate composition. |
+| `traceimpact drift` | Compare migration-defined schema with a live PostgreSQL schema (or an isolated `--replay`). |
+| `traceimpact verify` | Counterfactual fix verification: before/after measurement vs baseline (single or composed fixes) plus write/storage/lock/throughput trade-offs. |
+| `traceimpact report` | Render HTML/JSON/Markdown/terminal reports from stored runs/comparisons. |
+| `traceimpact baseline list\|save\|show\|delete\|export\|import` | Manage labelled, content-addressed baselines. |
+| `traceimpact index recommend` | Missing-index recommendations, redundancy detection, optional HypoPG verification. |
+| `traceimpact index test` | Measure a candidate index's read benefit and write overhead in isolation. |
+| `traceimpact workload profile\|replay` | Capture `pg_stat_statements` traffic and replay it with concurrency. |
+| `traceimpact runtime analyze\|compare` | Analyze request-scoped runtime captures for N+1 patterns and endpoint attribution; compare before/after captures with evidence. |
+| `traceimpact code extract\|map` | Extract SQL from application code and map benchmark queries to it. |
+| `traceimpact doctor` | Check config, database, extensions, Docker, git and metadata store. |
+| `traceimpact serve` | Start the optional local REST API (`pip install -e ".[api]"`); loopback-only by default, bearer token required for remote access. |
+| `traceimpact version` | Print the version. |
 
 Every command supports `--config PATH` (a per-command option). Full reference
 with options and examples: [docs/cli.md](docs/cli.md).
@@ -273,7 +311,7 @@ with options and examples: [docs/cli.md](docs/cli.md).
 | Code | Meaning |
 |---:|---|
 | `0` | Success |
-| `1` | Generic PlanGuard error |
+| `1` | Generic TraceImpact error |
 | `2` | Configuration error |
 | `3` | Database connection error |
 | `4` | Database adapter error |
@@ -292,13 +330,13 @@ with options and examples: [docs/cli.md](docs/cli.md).
 project: my-app
 
 database:
-  url: ${PLANGUARD_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
+  url: ${TRACEIMPACT_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
   adapter: postgres
   statement_timeout_ms: 120000
 
 metadata:
   store: sqlite
-  path: .planguard/planguard.db
+  path: .traceimpact/traceimpact.db
 
 benchmarks:
   iterations: 20
@@ -327,11 +365,11 @@ isolation:
 ci:
   baseline: main
   # fail_on: warning    # optional override for thresholds.gate_fail_on
-  report: reports/planguard-report.html
-  json_report: reports/planguard-report.json
-  markdown_report: reports/planguard-report.md
+  report: reports/traceimpact-report.html
+  json_report: reports/traceimpact-report.json
+  markdown_report: reports/traceimpact-report.md
   provider: auto        # auto | github | gitlab | local | none
-  check_name: PlanGuard
+  check_name: TraceImpact
   publish_check: true
   publish_comment: true
   changed_queries_only: true
@@ -358,7 +396,7 @@ Full reference: [docs/configuration.md](docs/configuration.md).
 ## CI/CD in 30 seconds
 
 The repository ships a composite action (`action.yml`) and a reusable workflow
-(`.github/workflows/planguard-gate.yml`). Both default to `mode: check`:
+(`.github/workflows/traceimpact-gate.yml`). Both default to `mode: check`:
 changed-query selection from the impact engine, baseline comparison, HTML/JSON/
 Markdown reports, a GitHub Check run and an idempotent PR summary comment. Use
 `mode: gate` for the legacy full-workload gate. A typical GitHub Actions job:
@@ -383,36 +421,38 @@ jobs:
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0   # full history so changed-query selection can find the base branch
-      - name: Check out PlanGuard (composite action installs from its checkout)
-        uses: actions/checkout@v4
+          persist-credentials: false
+      - name: Check out TraceImpact (composite action installs from its checkout)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: <owner>/planguard
+          repository: <owner>/traceimpact
           ref: main
-          path: .planguard-action
-      - uses: ./.planguard-action
+          path: .traceimpact-action
+          persist-credentials: false
+      - uses: ./.traceimpact-action
         with:
           mode: check
-          config: planguard.yml
+          config: traceimpact.yml
           baseline: main
-          baseline-file: .planguard-baselines/main.json
+          baseline-file: .traceimpact-baselines/main.json
           database-url: postgresql://postgres:postgres@localhost:5432/postgres
           report-dir: reports
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: planguard-reports
+          name: traceimpact-reports
           path: reports/
 ```
 
-The composite action installs PlanGuard from its own checkout, optionally
-imports `baseline-file`, runs `planguard check` (or `gate`), and exits with its
+The composite action installs TraceImpact from its own checkout, optionally
+imports `baseline-file`, runs `traceimpact check` (or `gate`), and exits with its
 exit code. Both exit `10` when regressions exceed the configured policy, so the
-job fails without extra scripting. `planguard check` never uploads source code
+job fails without extra scripting. `traceimpact check` never uploads source code
 or SQL: only the summary/check metadata is sent to the GitHub or GitLab API
-using the workflow token (`GITHUB_TOKEN`, or `PLANGUARD_GITLAB_TOKEN` for
+using the workflow token (`GITHUB_TOKEN`, or `TRACEIMPACT_GITLAB_TOKEN` for
 GitLab commit statuses and an idempotent merge-request note). GitLab CI, local
 simulation and baseline-persistence patterns are covered in
 [docs/ci-cd.md](docs/ci-cd.md).
@@ -425,7 +465,8 @@ simulation and baseline-persistence patterns are covered in
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Module map, data flow, PlanIR, adapters, storage schema, regression scoring, index advisor, causality layers, API. |
 | [docs/cli.md](docs/cli.md) | Every command and option, with examples and exit codes. |
-| [docs/configuration.md](docs/configuration.md) | Complete `planguard.yml` reference, environment variables, query file directives, placeholders and `qid` tags. |
+| [docs/migration.md](docs/migration.md) | PlanGuard → TraceImpact compatibility matrix, non-destructive migration, manual steps and rollback. |
+| [docs/configuration.md](docs/configuration.md) | Complete `traceimpact.yml` reference, environment variables, legacy aliases, query file directives, placeholders and `qid` tags. |
 | [docs/ci-cd.md](docs/ci-cd.md) | GitHub Actions action/workflow, GitLab CI, baseline persistence strategies, reports and exit codes. |
 | [docs/demo.md](docs/demo.md) | End-to-end walkthrough of the original demo project. |
 | [docs/security.md](docs/security.md) | Local data handling, runtime-capture privacy, redaction, bounds, retention and CI token safety. |
@@ -433,6 +474,8 @@ simulation and baseline-persistence patterns are covered in
 | [docs/orm-support.md](docs/orm-support.md) | Supported/refused ORM extraction patterns, representative-vs-runtime SQL and local validation evidence. |
 | [docs/development.md](docs/development.md) | Local setup, unit and integration tests, PostgreSQL test cluster, linting, project layout, contributor roadmap. |
 | [docs/project-status.md](docs/project-status.md) | Implemented-vs-deferred feature inventory, known limitations, technical debt, and the testing-phase handoff checklist. |
+| [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md) | Brand migration record: external availability checks, naming uncertainty, compatibility and data-migration behaviour. |
+| [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md) | Post-rename validation status: passed, failed, blocked, not attempted and live-verified surfaces. |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records (local-first/isolation, external safety, conservative ORM, reproducible benchmarks, schema uncertainty). |
 | [docs/research/stage-4-competitive-analysis.md](docs/research/stage-4-competitive-analysis.md) | Evidence-based comparison with PostgreSQL performance/migration tools. |
 | [docs/research/stage-5-competitive-analysis.md](docs/research/stage-5-competitive-analysis.md) | Stage 5 research: N+1 detection, runtime attribution, workload capture/replay and multi-service correlation landscape. |

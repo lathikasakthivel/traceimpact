@@ -1,6 +1,6 @@
 # Security policy
 
-PlanGuard is a local-first developer tool. Please report suspected
+TraceImpact is a local-first developer tool. Please report suspected
 vulnerabilities privately rather than opening a public issue containing
 credentials, raw captures, SQL, plans or production data.
 
@@ -21,9 +21,12 @@ credentials, raw captures, SQL, plans or production data.
 - Never test against systems or databases you do not own or lack explicit
   permission to test. Do not include real credentials, runtime capture files
   or production query text in reports.
-- The optional local API (`planguard serve`) has no built-in authentication
-  and binds to `127.0.0.1` by default; exposing it on a network interface
-  without access controls is an operator misconfiguration.
+- The optional local API (`traceimpact serve`) binds to `127.0.0.1` by
+  default. Binding to a non-loopback interface requires both `--allow-remote`
+  and a bearer token (`TRACEIMPACT_API_TOKEN`, at least 16 characters);
+  wildcard CORS is rejected, trusted-host validation is enabled, and API docs
+  are disabled by default in remote mode. Set `TRACEIMPACT_API_TOKEN` in local
+  mode too if other local processes should not be able to call the API.
 - CI publishing is opt-in and requires an explicit token; use `--no-publish`
   for untrusted forks. See [docs/security.md](docs/security.md) for the data
   handling model, runtime capture privacy design and known limitations.

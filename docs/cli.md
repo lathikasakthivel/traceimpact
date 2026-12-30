@@ -1,9 +1,9 @@
 # CLI reference
 
 ```
-Usage: planguard [OPTIONS] COMMAND [ARGS]...
+Usage: traceimpact [OPTIONS] COMMAND [ARGS]...
 
-  PlanGuard — PostgreSQL performance engineering: plans, benchmarks,
+  TraceImpact — PostgreSQL performance engineering: plans, benchmarks,
   regressions and CI gates.
 
 Options:
@@ -18,32 +18,39 @@ Commands:
   code       Find SQL in application code and link it to benchmarks,...
   compare    Compare current performance against a stored baseline.
   doctor     Check configuration, database connectivity, extensions and...
-  drift      Detect drift between migration-defined and live database schemas.
+  drift      Detect drift between migration-defined and live database...
   gate       CI gate: benchmark, compare against a baseline, write...
-  impact     Analyse how schema/SQL/code changes affect queries (persistent, version-aware).
+  impact     Analyse how schema/SQL/code changes affect queries...
   index      Index intelligence: recommendations, redundancy detection...
-  init       Create a tailored PlanGuard configuration by inspecting the...
+  init       Create a tailored TraceImpact configuration by inspecting...
+  migrate    Copy legacy PlanGuard config/state to TraceImpact locations...
   report     Generate a report from a stored benchmark run and/or...
-  runtime    Application runtime intelligence: observe queries in requests,
-             detect N+1 patterns and compare captures.
-  scan       Inspect a project: frameworks, queries, migrations, seed data...
-  serve      Start the local PlanGuard REST API (requires the 'api' extra).
-  verify     Evaluate whether a fix resolves a regression and what it costs
-             (write/storage/locks/concurrency).
-  version    Print the PlanGuard version.
+  runtime    Application runtime intelligence: observe queries in...
+  scan       Inspect a project: frameworks, queries, migrations, seed...
+  serve      Start the TraceImpact REST API (requires the 'api' extra).
+  verify     Evaluate whether a fix resolves a regression and what it...
+  version    Print the TraceImpact version.
   workload   Profile query traffic with pg_stat_statements and replay...
 ```
 
 ## Conventions
 
 - **`--config PATH` is a per-command option**, not a group option. When
-  omitted, PlanGuard searches the current directory and its parents for
-  `planguard.yml`, `planguard.yaml`, `.planguard.yml` or `.planguard.yaml`.
+  omitted, TraceImpact searches the current directory and its parents for
+  `traceimpact.yml`, `traceimpact.yaml`, `.traceimpact.yml` or `.traceimpact.yaml`.
   If none is found, built-in defaults are used and the project root is the
   current directory.
-- **Entry points:** `planguard …` and `python -m planguard …` are equivalent.
+- **Entry points:** `traceimpact …` and `python -m traceimpact …` are equivalent.
+  The deprecated `planguard …` / `python -m planguard …` aliases invoke the same
+  CLI and print a deprecation warning to stderr.
+- **Legacy names:** canonical config discovery checks `traceimpact.yml`,
+  `traceimpact.yaml`, `.traceimpact.yml` and `.traceimpact.yaml`; if none is
+  found, legacy `planguard.yml`/`.yaml` and `.planguard.yml`/`.yaml` files are
+  still discovered (a warning is shown where relevant). `PLANGUARD_*` env var
+  aliases remain accepted; canonical `TRACEIMPACT_*` values win. See
+  [migration.md](migration.md).
 - **Database URL precedence:** `--db URL` → `database.url` in the config →
-  `PLANGUARD_DATABASE_URL` → `DATABASE_URL`.
+  `TRACEIMPACT_DATABASE_URL` (or legacy `PLANGUARD_DATABASE_URL`) → `DATABASE_URL`.
 - **`.env`:** when the config is loaded, a `.env` file in the project directory
   (or current directory when no config exists) is parsed before `${VAR}`
   expansion. Existing environment variables always win; `.env` never overrides
@@ -66,7 +73,7 @@ Commands:
 
 ---
 
-## `planguard scan`
+## `traceimpact scan`
 
 Read-only project discovery. It inspects manifests and file layout for
 frameworks/ORMs and migration tools, finds SQL query files, extracts SQL
@@ -85,9 +92,9 @@ in human and JSON output.
 | `--db URL` | Probe this database URL instead of the discovered one (implies a probe). |
 
 ```bash
-planguard scan
-planguard scan --check-db
-planguard scan --write-queries queries/discovered.sql --json
+traceimpact scan
+traceimpact scan --check-db
+traceimpact scan --write-queries queries/discovered.sql --json
 ```
 
 Discovered frameworks include Django, Flask, FastAPI, SQLAlchemy, Alembic,
@@ -96,10 +103,10 @@ projects; detection is advisory and does not restrict query discovery.
 
 ---
 
-## `planguard init`
+## `traceimpact init`
 
 Inspect the project (same discovery as `scan`) and generate a tailored
-`planguard.yml` with a commented configuration, plus queries:
+`traceimpact.yml` with a commented configuration, plus queries:
 
 - if query files are discovered, they are referenced by `benchmarks.queries`;
 - otherwise SQL embedded in application code is exported to
@@ -110,15 +117,15 @@ Inspect the project (same discovery as `scan`) and generate a tailored
 | Option | Description |
 |---|---|
 | `--dir DIRECTORY` | Project directory (default `.`). |
-| `--database-url TEXT` | Write this URL into `planguard.yml` (otherwise a discovered candidate or placeholder is used). Must be a PostgreSQL URL (`postgres://` and `postgresql+driver://` spellings are normalized); invalid/non-PostgreSQL URLs exit `2` without writing the config and credentials are masked. |
-| `--force` | Overwrite an existing `planguard.yml`. Without `--database-url`, a stale URL from the old config is not carried over. |
+| `--database-url TEXT` | Write this URL into `traceimpact.yml` (otherwise a discovered candidate or placeholder is used). Must be a PostgreSQL URL (`postgres://` and `postgresql+driver://` spellings are normalized); invalid/non-PostgreSQL URLs exit `2` without writing the config and credentials are masked. |
+| `--force` | Overwrite an existing `traceimpact.yml`. Without `--database-url`, a stale URL from the old config is not carried over. |
 | `--example / --no-example` | Create `queries/example.sql` when no queries are discovered (default: yes). |
 | `--extract-queries / --no-extract-queries` | Export SQL found in application code when no query files exist (default: yes). |
 | `--check-db` | Probe the discovered PostgreSQL URL (read-only connection). |
 
 ```bash
-planguard init --database-url postgresql://postgres:postgres@localhost:5432/mydb
-planguard init --dir ./service --check-db --no-example
+traceimpact init --database-url postgresql://postgres:postgres@localhost:5432/mydb
+traceimpact init --dir ./service --check-db --no-example
 ```
 
 The generated config contains commented defaults for every section; see
@@ -128,7 +135,34 @@ covering `doctor`, `benchmark --label main` and `check --baseline main`.
 
 ---
 
-## `planguard analyze`
+## `traceimpact migrate`
+
+Non-destructively copy a legacy PlanGuard configuration/state to canonical
+TraceImpact names. The command never deletes originals and never overwrites
+existing TraceImpact files; re-running is idempotent. Legacy files copied are
+`planguard*.yml` → `traceimpact*.yml` (with known legacy defaults rewritten)
+and `.planguard/*` → `.traceimpact/*` (with `planguard.db` copied as
+`traceimpact.db`). See [migration.md](migration.md) for compatibility details,
+verification and rollback/recovery.
+
+| Option | Description |
+|---|---|
+| `--dir DIRECTORY` | Project directory containing legacy PlanGuard files (default `.`). |
+| `--dry-run` | Report what would be copied (`would_create`/`would_copy`) without writing. |
+| `--json` | Emit the full migration report as JSON (`root`, `dry_run`, `changed`, `would_change`, `actions`). |
+
+```bash
+traceimpact migrate --dry-run
+traceimpact migrate --dir .
+traceimpact migrate --json
+```
+
+Exit codes: `0` on success (including "nothing to migrate" / "nothing changed"),
+`2` if the directory is missing or a copy fails with a configuration error.
+
+---
+
+## `traceimpact analyze`
 
 Capture execution plans, measure queries and diagnose plan and SQL issues.
 Runs isolated (migrations + seed applied) by default; use `--no-isolation` to
@@ -136,7 +170,7 @@ analyze an existing database as-is.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--queries PATH` | Query files/dirs/globs (repeatable; overrides `benchmarks.queries`). |
 | `--iterations INTEGER` | Measured iterations per query. |
@@ -151,8 +185,8 @@ analyze an existing database as-is.
 | `--save` | Save the benchmark run in the metadata store. |
 
 ```bash
-planguard analyze --no-isolation
-planguard analyze --queries queries/orders.sql --index --format html -o reports/analysis.html
+traceimpact analyze --no-isolation
+traceimpact analyze --queries queries/orders.sql --index --format html -o reports/analysis.html
 ```
 
 The report includes the run summary, plan diagnostics, SQL pattern findings,
@@ -161,7 +195,7 @@ recommendations.
 
 ---
 
-## `planguard benchmark`
+## `traceimpact benchmark`
 
 Benchmark queries and store the run plus baselines. With `--label main` the
 baselines are bound to that label (existing bindings for the label are
@@ -169,7 +203,7 @@ replaced).
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--queries PATH` | Query files/dirs/globs (repeatable). |
 | `--label TEXT` | Save resulting baselines under this label. |
@@ -185,9 +219,9 @@ replaced).
 | `--format ...` / `-o, --output` | Report format and output file. |
 
 ```bash
-planguard benchmark --label main
-planguard benchmark --label main --no-isolation --format json -o reports/baseline.json
-planguard benchmark --dataset-sizes 1000 --dataset-sizes 10000 --label scale-test
+traceimpact benchmark --label main
+traceimpact benchmark --label main --no-isolation --format json -o reports/baseline.json
+traceimpact benchmark --dataset-sizes 1000 --dataset-sizes 10000 --label scale-test
 ```
 
 When several dataset sizes are used, one run/baseline set is stored per size
@@ -195,14 +229,14 @@ and file outputs get a `.ds<size>` suffix.
 
 ---
 
-## `planguard compare`
+## `traceimpact compare`
 
 Benchmark (or load a stored run with `--run`) and compare it with stored
 baselines. Saves the run and comparison in the metadata store.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--baseline TEXT` | Baseline label, baseline id, or `latest` (default). |
 | `--run TEXT` | Compare a stored run instead of benchmarking now. |
@@ -216,9 +250,9 @@ baselines. Saves the run and comparison in the metadata store.
 | `--format ...` / `-o, --output` | Report format and output file. |
 
 ```bash
-planguard compare --baseline main
-planguard compare --baseline main --format json -o reports/comparison.json
-planguard compare --run 3f16dce7ceac --baseline main
+traceimpact compare --baseline main
+traceimpact compare --baseline main --format json -o reports/comparison.json
+traceimpact compare --run 3f16dce7ceac --baseline main
 ```
 
 Baseline resolution:
@@ -233,14 +267,14 @@ run are reported as `missing`.
 
 ---
 
-## `planguard gate`
+## `traceimpact gate`
 
 CI gate: benchmark, compare against a baseline, write reports and exit with
 code `10` when regressions exceed the configured policy.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--baseline TEXT` | Baseline label/id (default: `ci.baseline`). |
 | `--fail-on [none\|warning\|critical]` | Failure policy. Default: `ci.fail_on`, then `thresholds.gate_fail_on`. |
@@ -257,13 +291,13 @@ code `10` when regressions exceed the configured policy.
 | `--format [terminal\|json\|md\|markdown]` | Console output format (default `terminal`). |
 
 ```bash
-planguard gate --baseline main
-planguard gate --baseline main --fail-on critical --report-dir reports
-planguard gate --config planguard-regression.yml --baseline main --format json
+traceimpact gate --baseline main
+traceimpact gate --baseline main --fail-on critical --report-dir reports
+traceimpact gate --config traceimpact-regression.yml --baseline main --format json
 ```
 
 Report files are named by `ci.report`, `ci.json_report` and
-`ci.markdown_report` (defaults: `planguard-report.html`, `.json`, `.md`) and
+`ci.markdown_report` (defaults: `traceimpact-report.html`, `.json`, `.md`) and
 written relative to the report root — the project root by default, or
 `--report-dir` when given. With multiple dataset sizes the files get a
 `.ds<size>` suffix before the extension. Reports are written before the exit
@@ -285,7 +319,7 @@ Failure policy:
 
 ---
 
-## `planguard check`
+## `traceimpact check`
 
 PR / local performance check. Unlike `gate` (which benchmarks the full
 configured workload), `check` uses the change-impact engine to benchmark only
@@ -309,7 +343,7 @@ checkout), selection falls back to `all` and notes it; fetch the base branch
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--baseline TEXT` | Baseline label/id (default: `ci.baseline`). |
 | `--base TEXT` | Base git ref for change detection (default: PR base branch from context). |
@@ -328,31 +362,31 @@ checkout), selection falls back to `all` and notes it; fetch the base branch
 | `-o, --output TEXT` | Write the JSON check summary to this file (`--format json`). |
 
 ```bash
-planguard check --baseline main
-planguard check --base origin/main --fail-on critical
-planguard check --all-queries --no-publish --format json -o reports/check.json
+traceimpact check --baseline main
+traceimpact check --base origin/main --fail-on critical
+traceimpact check --all-queries --no-publish --format json -o reports/check.json
 ```
 
 Publishing:
 
 - Provider resolution comes from `ci.provider` (`auto` default): `github` when
   a GitHub repository + token are present in the environment, `gitlab` when
-  GitLab CI context + a token (`PLANGUARD_GITLAB_TOKEN`, `GITLAB_TOKEN` or
+  GitLab CI context + a token (`TRACEIMPACT_GITLAB_TOKEN`, `GITLAB_TOKEN` or
   `GL_TOKEN`) are present, otherwise `local`; `local` prints the Markdown
   summary and never contacts a network; `none` disables publishing. `github`
   and `gitlab` can also be forced explicitly.
 - With the GitHub provider, `check` creates/updates a Check run named by
   `ci.check_name` (`publish_check`) and posts/updates one PR comment marked
-  with `<!-- planguard:summary -->` (`publish_comment`) so repeated pushes do
+  with `<!-- traceimpact:summary -->` (`publish_comment`) so repeated pushes do
   not spam the PR. Requires `checks: write` and `pull-requests: write`.
 - With the GitLab provider, `check` publishes a commit status for the pipeline
   commit (name `ci.check_name`, `publish_check`) and creates/updates one
-  merge-request note containing `<!-- planguard:summary -->`
+  merge-request note containing `<!-- traceimpact:summary -->`
   (`publish_comment`). Requires a token with `api` scope
-  (`PLANGUARD_GITLAB_TOKEN`); `CI_PROJECT_ID`/`CI_PROJECT_PATH`,
+  (`TRACEIMPACT_GITLAB_TOKEN`); `CI_PROJECT_ID`/`CI_PROJECT_PATH`,
   `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID` come from the runner environment.
-- The provider interface is provider-neutral (`planguard/ci/provider.py`);
-  GitHub and GitLab share the stdlib HTTP transport in `planguard/ci/http.py`.
+- The provider interface is provider-neutral (`traceimpact/ci/provider.py`);
+  GitHub and GitLab share the stdlib HTTP transport in `traceimpact/ci/http.py`.
   Other CI providers can be added without changing `check`.
 
 The JSON summary (`--format json`) contains `ok`, `fail_on`, `baseline`,
@@ -366,7 +400,7 @@ Exit codes: `0` pass or nothing affected; `10` regressions exceed `fail_on`;
 
 ---
 
-## `planguard impact`
+## `traceimpact impact`
 
 Persistent, version-aware change-impact analysis. Reconstructs schema catalogs
 from ordered migrations, diffs previous vs current state, parses changed
@@ -379,7 +413,7 @@ commit, query fingerprints and changes.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--base REF` | Base git ref to compare migrations and changed files against. |
 | `--migration PATH` | Changed migration file(s) to analyse (repeatable; overrides git detection). |
 | `--changed-file PATH` | Explicit changed file path(s) (repeatable; overrides git detection). |
@@ -396,8 +430,8 @@ change set to avoid that). When `--changed-file` is supplied without a base ref
 or explicit migrations, only migrations in that change set are analysed.
 
 ```bash
-planguard impact analyze --migration migrations/002_regression.sql
-planguard impact analyze --base origin/main --format json -o impact.json
+traceimpact impact analyze --migration migrations/002_regression.sql
+traceimpact impact analyze --base origin/main --format json -o impact.json
 ```
 
 Output includes: schema changes (operation, table, columns, index, prior
@@ -409,7 +443,7 @@ migration files, fix candidates, unaffected query ids and a summary.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--limit INTEGER` | Maximum rows (default `20`). |
 | `--schema-version TEXT` | Filter by schema version. |
 | `--json` | Print JSON. |
@@ -435,13 +469,13 @@ queries and the combined SQL. Incompatible compositions exit `10`.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--json` | Print JSON (`CompositionResult`). |
 | `-o, --output TEXT` | Write JSON output to a file. |
 
 ```bash
-planguard impact compose <restore-index-id> <create-index-id>
-planguard impact compose <id-1> <id-2> --json
+traceimpact impact compose <restore-index-id> <create-index-id>
+traceimpact impact compose <id-1> <id-2> --json
 ```
 
 ### `impact delete IMPACT_ID`
@@ -449,20 +483,20 @@ planguard impact compose <id-1> <id-2> --json
 Delete a stored impact record together with its candidates and verifications.
 
 ```bash
-planguard impact list
-planguard impact show latest
-planguard impact candidates latest --json
-planguard impact delete <impact-id>
+traceimpact impact list
+traceimpact impact show latest
+traceimpact impact candidates latest --json
+traceimpact impact delete <impact-id>
 ```
 
 ---
 
-## `planguard drift`
+## `traceimpact drift`
 
 Compare the schema defined by ordered migration files with a live PostgreSQL
 schema (or with a migration replay applied in isolation).
 
-Without `--replay`, PlanGuard introspects the target database (default:
+Without `--replay`, TraceImpact introspects the target database (default:
 configured database / `--db`) and compares tables, columns, indexes and
 constraints against the catalog reconstructed from migrations. Named
 constraints generated by PostgreSQL are ignored to avoid false positives;
@@ -473,7 +507,7 @@ verify that migrations reproduce it without touching it.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Target PostgreSQL URL (defaults to config/env). |
 | `--migration PATH` | Migration file(s) to compare (repeatable; defaults to `benchmarks.migrations_dir`). |
 | `--schema TEXT` | Schema name(s) to introspect (repeatable; default `current_schema()`). |
@@ -483,9 +517,9 @@ verify that migrations reproduce it without touching it.
 | `--no-fail` | Exit `0` even when drift is detected. |
 
 ```bash
-planguard drift --db postgresql://postgres@localhost:5432/mydb
-planguard drift --replay --no-fail --format json -o reports/drift.json
-planguard drift --schema public --schema billing
+traceimpact drift --db postgresql://postgres@localhost:5432/mydb
+traceimpact drift --replay --no-fail --format json -o reports/drift.json
+traceimpact drift --schema public --schema billing
 ```
 
 The report (`SchemaDriftReport`) contains `drifted`, `items` (operation,
@@ -497,7 +531,7 @@ connection/adapter/isolation errors.
 
 ---
 
-## `planguard verify`
+## `traceimpact verify`
 
 Counterfactual verification of a fix candidate (or several composed
 candidates) or arbitrary fix SQL. Measures the target queries before the fix,
@@ -508,7 +542,7 @@ write/storage/lock/throughput costs.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--candidate ID` | Fix candidate id from `impact candidates`; repeat to compose candidates and verify the combined fix. |
 | `--impact ID` | Impact record id used to select target queries when no `--query` is given. |
@@ -559,15 +593,15 @@ Exit codes: `0` for `resolved`/`inconclusive`; `10` for
 `partially_resolved`/`not_resolved`/`worse`; `2/3/6/7/8` for errors.
 
 ```bash
-planguard verify --candidate <candidate-id>
-planguard verify --candidate <candidate-id-1> --candidate <candidate-id-2>
-planguard verify --file migrations/003_fix.sql
-planguard verify --impact latest --query order_history#1 --write-sql "INSERT INTO orders (customer_id, status, total) VALUES (1, 'paid', 10.0)" --concurrency 4
+traceimpact verify --candidate <candidate-id>
+traceimpact verify --candidate <candidate-id-1> --candidate <candidate-id-2>
+traceimpact verify --file migrations/003_fix.sql
+traceimpact verify --impact latest --query order_history#1 --write-sql "INSERT INTO orders (customer_id, status, total) VALUES (1, 'paid', 10.0)" --concurrency 4
 ```
 
 ---
 
-## `planguard baseline`
+## `traceimpact baseline`
 
 Manage stored baselines.
 
@@ -575,7 +609,7 @@ Manage stored baselines.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--label TEXT` | Only baselines bound to this label. |
 | `--fingerprint TEXT` | Only baselines for this query fingerprint. |
 | `--environment TEXT` | Only baselines for this environment. |
@@ -583,8 +617,8 @@ Manage stored baselines.
 | `--json` | Print JSON (`BaselineSummary` objects: `id`, `label`, `query_fingerprint`, `query_name`, `environment`, `git_branch`, `git_commit`, `schema_version`, `p95_ms`, `created_at`). |
 
 ```bash
-planguard baseline list --label main
-planguard baseline list --json
+traceimpact baseline list --label main
+traceimpact baseline list --json
 ```
 
 ### `baseline save`
@@ -602,8 +636,8 @@ Save baselines from a stored run (`--run`) or by running a fresh benchmark.
 | `--no-replace-label` | Keep existing baselines bound to the label. |
 
 ```bash
-planguard baseline save --run 3f16dce7ceac --label release-1.4
-planguard baseline save --label main --no-isolation
+traceimpact baseline save --run 3f16dce7ceac --label release-1.4
+traceimpact baseline save --label main --no-isolation
 ```
 
 ### `baseline show BASELINE_ID`
@@ -617,8 +651,8 @@ Delete a baseline by id, or remove a label binding with `--label LABEL`
 (baselines are kept when deleting a label binding).
 
 ```bash
-planguard baseline delete 3f16dce7ceac
-planguard baseline delete --label release-1.4
+traceimpact baseline delete 3f16dce7ceac
+traceimpact baseline delete --label release-1.4
 ```
 
 ### `baseline export`
@@ -631,7 +665,7 @@ Export baselines as a portable JSON array.
 | `-o, --output TEXT` | Output file (default: stdout). |
 
 ```bash
-planguard baseline export --label main -o baselines/main.json
+traceimpact baseline export --label main -o baselines/main.json
 ```
 
 ### `baseline import SOURCE`
@@ -644,32 +678,32 @@ Import baselines from a JSON export (array or `{"baselines": [...]}`).
 | `--replace-label` | Replace existing bindings for the label. |
 
 ```bash
-planguard baseline import baselines/main.json --label main --replace-label
+traceimpact baseline import baselines/main.json --label main --replace-label
 ```
 
 ---
 
-## `planguard report`
+## `traceimpact report`
 
 Generate a report from a stored run and/or comparison.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--run TEXT` | Stored run id or `latest` (default `latest`). |
 | `--comparison TEXT` | Stored comparison id or `latest`. |
 | `--index` | Include index recommendations. |
 | `--format [terminal\|json\|md\|markdown\|html]` | Output format (default `html`). |
-| `-o, --output TEXT` | Output file (default `planguard-report.<ext>`). |
+| `-o, --output TEXT` | Output file (default `traceimpact-report.<ext>`). |
 
 ```bash
-planguard report --comparison latest --format markdown -o reports/latest.md
-planguard report --run latest --format html
+traceimpact report --comparison latest --format markdown -o reports/latest.md
+traceimpact report --run latest --format html
 ```
 
 ---
 
-## `planguard index`
+## `traceimpact index`
 
 ### `index recommend`
 
@@ -678,7 +712,7 @@ verify candidates.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--queries PATH` | Query files/dirs/globs (repeatable). |
 | `--run TEXT` | Use a stored benchmark run's plans instead of capturing fresh plans. |
@@ -691,9 +725,9 @@ prepared from `migrations_dir` / seed data. With `isolation.mode: none` the
 target database is used read-only.
 
 ```bash
-planguard index recommend
-planguard index recommend --no-hypopg --format json -o reports/index.json
-planguard index recommend --run 3f16dce7ceac
+traceimpact index recommend
+traceimpact index recommend --no-hypopg --format json -o reports/index.json
+traceimpact index recommend --run 3f16dce7ceac
 ```
 
 Recommendations include the `CREATE INDEX` DDL, method (`btree`/`gin`),
@@ -706,7 +740,7 @@ Measure a candidate index's read benefit and write overhead in isolation.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--queries PATH` | Query files/dirs/globs (repeatable). |
 | `--run TEXT` | Use a stored run's plans to select the candidate. |
@@ -720,8 +754,8 @@ Measure a candidate index's read benefit and write overhead in isolation.
 | `--json` | Print JSON results. |
 
 ```bash
-planguard index test --index 1
-planguard index test --ddl "CREATE INDEX idx_orders_customer_created_at ON orders (customer_id, created_at DESC)" \
+traceimpact index test --index 1
+traceimpact index test --ddl "CREATE INDEX idx_orders_customer_created_at ON orders (customer_id, created_at DESC)" \
   --query-id order_history#1 \
   --write-sql "INSERT INTO orders (customer_id, status, total) VALUES (1, 'paid', 10.0)"
 ```
@@ -733,7 +767,7 @@ migrations/seed are applied first.
 
 ---
 
-## `planguard workload`
+## `traceimpact workload`
 
 ### `workload profile`
 
@@ -742,7 +776,7 @@ Capture the top queries from `pg_stat_statements` on the configured database
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--limit INTEGER` | Number of statements (default `50`). |
 | `--min-calls INTEGER` | Minimum call count (default `1`). |
@@ -751,7 +785,7 @@ Capture the top queries from `pg_stat_statements` on the configured database
 | `--json` | Print JSON instead of a table. |
 
 ```bash
-planguard workload profile --limit 30 -o workload.json
+traceimpact workload profile --limit 30 -o workload.json
 ```
 
 ### `workload replay PROFILE_FILE`
@@ -762,7 +796,7 @@ statement runs through the rollback-only measurement path.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 | `--concurrency INTEGER` | Worker threads (default `4`). |
 | `--iterations INTEGER` | Passes over the workload per worker (default `1`). |
@@ -774,12 +808,12 @@ Statements with bind parameters (`$1`, `$2`), session/transaction control and
 DDL are filtered out before replay.
 
 ```bash
-planguard workload replay workload.json --concurrency 8 --duration 30
+traceimpact workload replay workload.json --concurrency 8 --duration 30
 ```
 
 ---
 
-## `planguard code`
+## `traceimpact code`
 
 ### `code extract`
 
@@ -803,41 +837,41 @@ Extract SQL queries from application source code.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--root PATH` | Source root/file (repeatable; default `code.roots`). |
 | `--language TEXT` | Languages to scan (repeatable: `python`, `csharp`; default `code.languages`). |
 | `-o, --output TEXT` | Write results as JSON. |
 | `--json` | Print JSON. |
 
 ```bash
-planguard code extract --root src --json
+traceimpact code extract --root src --json
 ```
 
 ### `code map`
 
 Map benchmark queries to their locations in application code. Matching uses
-the `/* planguard:qid=<id> */` tag first, then SQL fingerprint equality.
+the `/* traceimpact:qid=<id> */` tag first, then SQL fingerprint equality.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--queries PATH` | Query files/globs (repeatable; default `benchmarks.queries`). |
 | `--root PATH` | Source root/file (repeatable; default `code.roots`). |
 | `--json` | Print JSON: `{query_id: {query_fingerprint, match_type, locations: [...]}}`. |
 
 ```bash
-planguard code map
-planguard code map --json
+traceimpact code map
+traceimpact code map --json
 ```
 
 ---
 
-## `planguard runtime`
+## `traceimpact runtime`
 
 Application runtime intelligence: analyze captures recorded in-process by an
 instrumented Python application, and compare before/after captures.
 
-Captures are produced with `planguard.runtime` (see
+Captures are produced with `traceimpact.runtime` (see
 [docs/architecture.md](architecture.md#stage-5-additions-050) and
 [docs/configuration.md](configuration.md#runtime)). The CLI never connects to
 a database and never executes captured SQL. Captures store normalised SQL,
@@ -857,7 +891,7 @@ per-request DB-time correlation.
 |---|---|
 | `--stored TEXT` | Analyze the capture saved in the local store under `LABEL` (same as `stored:LABEL`). |
 | `--save-label TEXT` | Save the capture and its analysis in the local store under `LABEL` (overwrites an existing label). |
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--min-repetitions INTEGER` | Minimum executions of one query shape in a request to be an N+1 candidate (default: `runtime.min_repetitions`, `5`; must be `>= 2`). |
 | `--min-distinct-bindings INTEGER` | Minimum distinct binding tokens in a request for parameter variation (default: `runtime.min_distinct_bindings`, `2`; must be `>= 2`). |
 | `--format [terminal\|json]` | Output format (default `terminal`). |
@@ -878,10 +912,10 @@ The analysis reports:
 - notes for sampling, truncation, unattributed requests and unscoped queries.
 
 ```bash
-planguard runtime analyze capture.json
-planguard runtime analyze capture.json --format json -o analysis.json
-planguard runtime analyze --stored before --save-label before
-planguard runtime compare stored:before stored:after
+traceimpact runtime analyze capture.json
+traceimpact runtime analyze capture.json --format json -o analysis.json
+traceimpact runtime analyze --stored before --save-label before
+traceimpact runtime compare stored:before stored:after
 ```
 
 ### `runtime compare BEFORE AFTER`
@@ -891,7 +925,7 @@ the key.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--min-requests INTEGER` | Minimum observed requests on both sides for timing comparison (default: `runtime.min_requests_for_comparison`, `3`; must be `>= 1`). |
 | `--fail-on-regression` | Exit with code `10` when the overall verdict is `regressed` or `mixed`. |
 | `--format [terminal\|json]` | Output format (default `terminal`). |
@@ -915,9 +949,9 @@ Comparison rules:
   human-readable `evidence` strings.
 
 ```bash
-planguard runtime compare before.json after.json
-planguard runtime compare stored:before stored:after --format json -o comparison.json
-planguard runtime compare before.json after.json --fail-on-regression   # exits 10 when regressed/mixed
+traceimpact runtime compare before.json after.json
+traceimpact runtime compare stored:before stored:after --format json -o comparison.json
+traceimpact runtime compare before.json after.json --fail-on-regression   # exits 10 when regressed/mixed
 ```
 
 Errors: unreadable/invalid capture files, missing/invalid `stored:LABEL`
@@ -927,7 +961,7 @@ valid when `--save-label` is used (the save confirmation goes to stderr).
 
 ---
 
-## `planguard doctor`
+## `traceimpact doctor`
 
 Check configuration, database connectivity, extensions (`pg_stat_statements`,
 HypoPG), Docker, git repository metadata and the metadata store. The table
@@ -940,38 +974,66 @@ reported with actionable guidance and masked credentials.
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
+| `--config PATH` | Path to `traceimpact.yml`. |
 | `--db TEXT` | Database URL override. |
 
 ```bash
-planguard doctor
+traceimpact doctor
 ```
 
 ---
 
-## `planguard serve`
+## `traceimpact serve`
 
 Start the local REST API (requires `pip install -e ".[api]"`).
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to `planguard.yml`. |
-| `--host TEXT` | Bind address (default `127.0.0.1`). |
+| `--config PATH` | Path to `traceimpact.yml`. |
+| `--host TEXT` | Bind address (default `127.0.0.1`; non-loopback requires `--allow-remote`). |
 | `--port INTEGER` | Port (default `8765`). |
 | `--reload` | Auto-reload on code changes (development). |
+| `--allow-remote` | Permit a non-loopback bind; requires `TRACEIMPACT_API_TOKEN` (16+ chars). |
+| `--allow-origin TEXT` | Explicit browser origin allowed by CORS (repeatable; wildcard rejected). Disabled by default. |
+| `--docs / --no-docs` | Enable or disable `/docs`, `/redoc` and `/openapi.json`. Default: enabled on loopback, disabled in remote mode. |
+| `--help` | Show options. |
 
 ```bash
-planguard serve --port 8765
+# Loopback only (default); docs available; no token required
+traceimpact serve --port 8765
+
+# Protect even localhost calls with a bearer token
+TRACEIMPACT_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+  traceimpact serve --port 8765
+
+# Remote bind requires BOTH --allow-remote and a 16+ character token
+TRACEIMPACT_API_TOKEN=... traceimpact serve --host 0.0.0.0 --allow-remote --no-docs \
+  --allow-origin https://app.example
 ```
 
-Endpoints are listed in [architecture.md](architecture.md#optional-rest-api).
-There is no authentication layer; keep the default localhost binding.
+Security behaviour:
+
+- `serve` refuses a non-loopback `--host` unless `--allow-remote` is passed, and
+  refuses remote mode unless `TRACEIMPACT_API_TOKEN` is set and at least 16
+  characters. The token is sent as `Authorization: Bearer <token>` and is never
+  printed in startup output.
+- Setting `TRACEIMPACT_API_TOKEN` on loopback also enables bearer auth for every
+  route (including `/docs` and `/openapi.json` if enabled). Missing, malformed or
+  wrong tokens return `401` with `WWW-Authenticate: Bearer`.
+- Trusted-host validation allows only localhost hosts by default (or the
+  explicit loopback host); remote mode passes the host check through to the
+  deployment. CORS is off unless explicit origins are passed; wildcard origins
+  are rejected. Credentials are disabled for CORS.
+- `/health` and all `/api/v1/*` routes are protected when auth is enabled.
+
+Endpoints are listed in [architecture.md](architecture.md#optional-rest-api)
+and [security.md](security.md).
 
 ---
 
-## `planguard version`
+## `traceimpact version`
 
-Print the PlanGuard version (`planguard --version` / `-V` also works).
+Print the TraceImpact version (`traceimpact --version` / `-V` also works).
 
 ---
 
@@ -980,7 +1042,7 @@ Print the PlanGuard version (`planguard --version` / `-V` also works).
 | Code | Meaning |
 |---:|---|
 | `0` | Success |
-| `1` | Generic PlanGuard error |
+| `1` | Generic TraceImpact error |
 | `2` | Configuration error |
 | `3` | Database connection error |
 | `4` | Database adapter error (including missing extensions) |

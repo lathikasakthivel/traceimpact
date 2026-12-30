@@ -1,13 +1,14 @@
 # Security, privacy and local data handling
 
-PlanGuard runs on your machine. It has no mandatory cloud service, account,
+TraceImpact runs on your machine. It has no mandatory cloud service, account,
 telemetry or upload path, and it never sends project source, SQL, plans,
 baselines or runtime captures anywhere. Network calls exist only when you
-explicitly use a configured CI publisher (`planguard check` on GitHub/GitLab
-with a token, or `--publish`) or start the optional local API (`planguard
-serve`, which binds to `127.0.0.1` by default and has no authentication).
+explicitly use a configured CI publisher (`traceimpact check` on GitHub/GitLab
+with a token, or `--publish`) or start the optional local API (`traceimpact
+serve`, which binds to `127.0.0.1` by default and has optional bearer-token
+authentication; see [API access controls](#api-access-controls)).
 
-This document covers what PlanGuard stores, what runtime capture records and
+This document covers what TraceImpact stores, what runtime capture records and
 what it deliberately refuses to record. See also
 [docs/architecture.md](architecture.md#stage-5-additions-050),
 [docs/configuration.md](configuration.md#runtime) and
@@ -17,8 +18,8 @@ what it deliberately refuses to record. See also
 
 | Artifact | Location (default) | Contents | Notes |
 |---|---|---|---|
-| Configuration | `planguard.yml` | Database URL (supports `${ENV}` expansion), policy, paths | Avoid committing real credentials; use environment expansion. Passwords are masked in diagnostics, doctor output and error messages. |
-| Metadata store | `.planguard/planguard.db` | Baselines, labels, runs, comparisons, reports metadata, impacts, fix candidates, verifications, runtime captures/analyses | SQLite file; add `.planguard/` to your `.gitignore`. Single-writer local store. |
+| Configuration | `traceimpact.yml` | Database URL (supports `${ENV}` expansion), policy, paths | Avoid committing real credentials; use environment expansion. Passwords are masked in diagnostics, doctor output and error messages. |
+| Metadata store | `.traceimpact/traceimpact.db` | Baselines, labels, runs, comparisons, reports metadata, impacts, fix candidates, verifications, runtime captures/analyses | SQLite file; add `.traceimpact/` to your `.gitignore`. Single-writer local store. |
 | Reports | `reports/*` | HTML/JSON/Markdown/terminal reports | May include SQL normalised shapes, plans, timings, schema details and endpoint labels. Treat as internal artifacts. |
 | Runtime captures | wherever you write them (demo uses `reports/runtime/`) | Normalised SQL, opaque binding tokens, timings, endpoints/operations, optional source locations, service/environment/git/Python metadata | JSON; on POSIX written with best-effort owner-only (`0600`) permissions. Do not commit captures. |
 | Schema/impact caches | inside the SQLite store | Migration-derived catalogs, drift comparisons, verification results | No raw database rows are stored. |
@@ -26,13 +27,13 @@ what it deliberately refuses to record. See also
 ## Runtime capture privacy design
 
 Runtime capture is opt-in per application and runs in-process through
-`planguard.runtime`. It is designed so captured evidence is useful for N+1 and
+`traceimpact.runtime`. It is designed so captured evidence is useful for N+1 and
 endpoint analysis even if a capture file is later shared internally.
 
 - **SQL is stored normalised, not raw.** Literal strings, numbers, boolean/NULL
   keywords, dollar-quoted strings, `E''`/`B''`/`X''`/`U&''`/`N''` literals and
   placeholders are replaced with bind placeholders before storage. Literal
-  redaction is shared with the SQL parser (`planguard.sql.parser`) and uses a
+  redaction is shared with the SQL parser (`traceimpact.sql.parser`) and uses a
   hardened fallback scanner (nested block comments, line comments, dollar
   quoting, prefixed strings, numbers and common placeholder styles) if sqlglot
   cannot parse a statement. An unterminated string/comment drops the remainder
@@ -63,7 +64,7 @@ endpoint analysis even if a capture file is later shared internally.
   literals) are never stored in the cache; the cache is bounded (512 entries)
   and thread-safe.
 - **No external calls.** Capture, analysis, comparison and storage are purely
-  local. `planguard runtime` never connects to a database itself.
+  local. `traceimpact runtime` never connects to a database itself.
 
 ## Runtime capture bounds and failure isolation
 
@@ -96,11 +97,11 @@ endpoint analysis even if a capture file is later shared internally.
 ## CI/CD tokens and publishing
 
 - Publishing is opt-in: without `--publish` and a GitHub/GitLab CI context with
-  a token, `planguard check` runs in local report mode and makes no network
+  a token, `traceimpact check` runs in local report mode and makes no network
   calls.
-- Tokens (`GITHUB_TOKEN`, `PLANGUARD_GITLAB_TOKEN`, etc.) are read from the
+- Tokens (`GITHUB_TOKEN`, `TRACEIMPACT_GITLAB_TOKEN`, etc.) are read from the
   environment, never written to reports, captures, logs or the metadata store.
-- `planguard check` sends only summary/check/comment metadata to the provider
+- `traceimpact check` sends only summary/check/comment metadata to the provider
   API. It does not upload source code, SQL files, plans, captures or baseline
   files. `--no-publish` disables publishing for one run.
 - Provider error payloads and transport exception messages are recursively
@@ -132,23 +133,50 @@ endpoint analysis even if a capture file is later shared internally.
 - Runtime capture does not alter or wrap transactions; it only observes
   executions while the application runs. Use it against local/test/staging
   systems or with explicit approval, never as a silent production change.
-- `planguard init --database-url` accepts credentials on the command line;
+- `traceimpact init --database-url` accepts credentials on the command line;
   prefer environment variables to avoid shell history. Passwords are masked in
   errors, scan output and doctor diagnostics for URL userinfo, keyword DSNs
   (including quoted values with spaces) and URI `password=...` query
   parameters. Masking is for display only; the real URL is still written to
-  `planguard.yml` when passed via `--database-url` or discovered from a
+  `traceimpact.yml` when passed via `--database-url` or discovered from a
   committed `database.url`, so prefer `${ENV}` expansion and keep configs out
   of git when they contain credentials.
-- The optional API (`planguard serve`) has **no authentication** and exposes
-  endpoints that read/modify the local metadata store and can run configured
-  benchmarks, impact analysis, and ad-hoc `EXPLAIN ANALYZE`/benchmark SQL. It
-  binds to `127.0.0.1` by default; do not bind it to a non-loopback interface
-  or expose it through a proxy without access controls and TLS.
-- Seed scripts are user-configured code run with `PLANGUARD_DATABASE_URL` in
+- The optional API (`traceimpact serve`) exposes endpoints that read/modify
+  the local metadata store and can run configured benchmarks, impact analysis,
+  and ad-hoc `EXPLAIN ANALYZE`/benchmark SQL. It binds to `127.0.0.1` by
+  default and refuses any non-loopback `--host` unless `--allow-remote` is
+  passed. Remote mode also requires `TRACEIMPACT_API_TOKEN` (at least 16
+  characters) and disables API docs by default; every route then requires
+  `Authorization: Bearer <token>` (constant-time comparison). Setting
+  `TRACEIMPACT_API_TOKEN` on loopback enables the same bearer check locally.
+  Trusted-host validation, disabled-by-default CORS (explicit origins only;
+  wildcard origins rejected) and TLS termination at a trusted reverse proxy
+  are the remaining operator responsibilities. Never log or commit the token
+  value.
+- Seed scripts are user-configured code run with `TRACEIMPACT_DATABASE_URL` in
   the environment; failure output includes the last 2000 characters of the
   script's stdout/stderr. Make sure seed scripts do not print connection
   strings or secrets.
+
+## API access controls
+
+`traceimpact serve` (requires `pip install "traceimpact[api]"`) applies these
+controls from `src/traceimpact/api/app.py` and
+`src/traceimpact/cli/commands/serve.py`:
+
+| Control | Behaviour |
+|---|---|
+| Default bind | `127.0.0.1:8765` (loopback only). |
+| Remote bind | Non-loopback `--host` is refused unless `--allow-remote` is passed; remote mode then requires `TRACEIMPACT_API_TOKEN` with 16+ characters. |
+| Bearer auth | If `TRACEIMPACT_API_TOKEN` (or `api_token=`) is set, every route including `/health`, `/docs`, `/redoc` and `/openapi.json` requires `Authorization: Bearer <token>`. Missing/malformed/wrong tokens return `401` with `WWW-Authenticate: Bearer`. |
+| Docs | Enabled on loopback, disabled by default in remote mode; override with `--docs`/`--no-docs`. |
+| Trusted hosts | Default allowlist covers loopback and `testserver`; remote mode leaves deployment host validation to the reverse proxy. |
+| CORS | Disabled unless `--allow-origin` is repeated with explicit non-wildcard origins. Credentials are not enabled. Wildcard origins are rejected at startup and by `create_app`. |
+
+The API remains intended for local/trusted-network use. Put a TLS-terminating
+reverse proxy with its own network controls in front of any remote deployment,
+and run it with a dedicated low-privilege OS account and limited filesystem
+access to the project and metadata store.
 
 ## Reporting a security concern
 

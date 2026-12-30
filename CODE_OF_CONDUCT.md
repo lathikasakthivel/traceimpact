@@ -3,7 +3,8 @@
 ## Our pledge
 
 We as members, contributors and maintainers pledge to make participation in the
-PlanGuard community a harassment-free experience for everyone, regardless of
+TraceImpact community (formerly the PlanGuard community) a harassment-free
+experience for everyone, regardless of
 age, body size, visible or invisible disability, ethnicity, sex
 characteristics, gender identity and expression, level of experience,
 education, socio-economic status, nationality, personal appearance, race,

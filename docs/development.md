@@ -13,17 +13,17 @@ layout and the conventions used in the codebase.
 ## Setup
 
 ```bash
-git clone <your-plan-guard-checkout> planguard
-cd planguard
+git clone <your-checkout-url> traceimpact
+cd traceimpact
 python -m venv .venv
 # Windows: .venv\Scripts\activate
 source .venv/bin/activate
 python -m pip install -e ".[dev,api]"
-planguard --version
+traceimpact --version
 ```
 
-The editable install exposes the `planguard` console script and makes
-`src/planguard` importable for tests. The package uses a `src/` layout so tests
+The editable install exposes the `traceimpact` console script and makes
+`src/traceimpact` importable for tests. The package uses a `src/` layout so tests
 run against the installed package, not the working directory.
 
 ## Test suites
@@ -33,8 +33,8 @@ run against the installed package, not the working directory.
 | Unit tests | `python -m pytest -q -m "not integration"` | No |
 | Integration tests | `python -m pytest -q -m integration tests/integration` | Yes |
 | Everything | `python -m pytest -q` | Integration tests skip if no database is reachable |
-| Lint | `python -m pyflakes src/planguard tests` | No |
-| Coverage | `python -m pytest --cov=planguard --cov-report=term-missing -m "not integration"` | No |
+| Lint | `python -m pyflakes src/traceimpact tests` | No |
+| Coverage | `python -m pytest --cov=traceimpact --cov-report=term-missing -m "not integration"` | No |
 
 `pyproject.toml` registers the `integration` marker and sets `testpaths =
 ["tests"]`. Integration tests are marked with `pytestmark =
@@ -72,7 +72,7 @@ them even in a full run.
 | `test_dynamic_sql.py` | Dynamic/conditional procedural migration guard analysis. |
 | `test_locks.py` | Static PostgreSQL DDL lock/rewrite classifier and empirical probe helpers. |
 | `test_gitlab_ci.py` | GitLab context detection, commit status/MR note publishing (stubbed transport), provider resolution. |
-| `test_cli_stage3.py` | `version`/help surface, `python -m planguard`, `drift`, `impact compose` and composed `verify` CLI flows. |
+| `test_cli_stage3.py` | `version`/help surface, `python -m traceimpact`, `drift`, `impact compose` and composed `verify` CLI flows. |
 | `test_orm_extraction.py` | SQLAlchemy/Django/EF Core SQL reconstruction, C# extraction and conservative refusals. |
 | `test_orm_validation.py` | Static fixture vs. runtime-compiled SQL comparisons (SQLAlchemy real; Django optional via `PYTHONPATH`; EF Core probe documented in `docs/orm-support.md`). |
 | `test_schema_modeling.py` | Advanced PostgreSQL DDL catalog modeling, normalization, identifier rewrite, constraints/indexes/views/partitions, migrations history fixtures. |
@@ -99,21 +99,22 @@ plan, sort spill, regressed/improved pair).
 
 Integration tests exercise the real PostgreSQL adapter, isolation providers
 and CLI end-to-end. They read the maintenance database URL from
-`PLANGUARD_TEST_DATABASE_URL` (default
+`TRACEIMPACT_TEST_DATABASE_URL` (or the legacy alias
+`PLANGUARD_TEST_DATABASE_URL`; default
 `postgresql://postgres@localhost:5432/postgres`). The role must be allowed to
 create databases, because each test creates and drops its own throw-away
-`planguard_it_*` database.
+`traceimpact_it_*` database.
 
 ```bash
 # Start a disposable server (optional; any reachable PostgreSQL works)
-docker run -d --name planguard-test-pg \
+docker run -d --name traceimpact-test-pg \
   -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:16
 
 # Linux/macOS
-export PLANGUARD_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:55432/postgres
+export TRACEIMPACT_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:55432/postgres
 
 # Windows PowerShell
-$env:PLANGUARD_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:55432/postgres"
+$env:TRACEIMPACT_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:55432/postgres"
 
 python -m pytest -q -m integration tests/integration
 ```
@@ -177,7 +178,7 @@ PostgreSQL:
   comparability are exercised in scratch isolation.
 
 `tests/integration/test_stage5_postgres.py` covers Stage 5 against live
-PostgreSQL (each test creates/drops its own `planguard_s5_*` database):
+PostgreSQL (each test creates/drops its own `traceimpact_s5_*` database):
 
 - real psycopg2 DB-API proxy instrumentation: `execute`, `executemany` and
   failing statements captured per request, literal/secret redaction in the
@@ -207,7 +208,7 @@ Runtime probes for Stage 4 ORM validation (not required dependencies):
 ## Linting and static checks
 
 ```bash
-python -m pyflakes src/planguard tests
+python -m pyflakes src/traceimpact tests
 python -m build            # build sdist + wheel (requires `pip install build`)
 ```
 
@@ -218,25 +219,36 @@ dependencies.
 
 ## Releasing
 
-`pyproject.toml` reads the version dynamically from `src/planguard/version.py`
+`pyproject.toml` reads the version dynamically from `src/traceimpact/version.py`
 (PEP 440). To prepare a release:
 
-1. Update `__version__` in `src/planguard/version.py`, `CHANGELOG.md` and docs.
-2. Run `pyflakes`, the unit suite, the integration suite (with PostgreSQL) and
-   `python -m build`; inspect `dist/` and smoke-test a clean-venv install of the
-   wheel and sdist.
-3. Commit, tag `vX.Y.Z` and push the tag. `.github/workflows/release.yml`
-   asserts the tag matches `__version__`, builds and checks the distributions,
-   runs clean-install smoke tests on Ubuntu/Windows/macOS × Python 3.10/3.13,
-   publishes to PyPI using trusted publishing, and creates a GitHub release.
+1. Confirm the GitHub owner/repository identity and replace the `OWNER` /
+   `<owner>` placeholders in `pyproject.toml`, `.github/ISSUE_TEMPLATE/config.yml`,
+   `src/traceimpact/config.py`, `README.md`, `CHANGELOG.md`, workflow examples
+   and release docs.
+2. Update `__version__` in `src/traceimpact/version.py`, `CHANGELOG.md` and docs.
+3. Run `pyflakes src/traceimpact src/planguard tests`, the unit suite, the
+   integration suite (with PostgreSQL), `python -m build` and `twine check
+   dist/*`; inspect `dist/` and smoke-test clean-venv wheel/sdist installs
+   including the deprecated `planguard` shim/entry point.
+4. Commit, tag `vX.Y.Z` and push the tag **only after explicit owner approval**.
+   `.github/workflows/release.yml` asserts the tag matches `__version__`,
+   checks wheel metadata/entry points/legacy shim, runs clean-install smoke
+   tests on Ubuntu/Windows/macOS across Python 3.10/3.13, publishes to PyPI
+   using trusted publishing in the `pypi` environment, then creates a GitHub
+   release in the `github-release` environment. All Actions are pinned to
+   immutable commit SHAs and checkout uses `persist-credentials: false`.
 
 **One-time PyPI setup:** register a pending/trusted publisher on PyPI for the
-repository with workflow `release.yml`, environment `pypi` (or configure a
-project-level trusted publisher in PyPI's publishing settings). No API token is
-stored in the repository. The workflow has not yet run against GitHub/PyPI in
-this environment; validate it with a real tag (TestPyPI first) before
-announcing a release. Local acceptance results and the remaining external
-checks are recorded in
+confirmed repository with workflow `release.yml`, environment `pypi` (or
+configure a project-level trusted publisher in PyPI's publishing settings).
+No API token is stored in the repository. A GitHub Actions environment named
+`pypi` (optional required reviewers) and `github-release` should exist with
+least-privilege access. The workflow has not yet run against GitHub/PyPI in
+this environment; validate it with a TestPyPI pre-release first. Post-rename
+local validation and the remaining external checks are recorded in
+[docs/release/0.5.0-external-validation-report.md](release/0.5.0-external-validation-report.md),
+the historical
 [docs/release/0.5.0-acceptance-report.md](release/0.5.0-acceptance-report.md)
 and
 [docs/release/0.5.0-public-release-checklist.md](release/0.5.0-public-release-checklist.md).
@@ -255,14 +267,14 @@ and
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   └── workflows/
 │       ├── ci.yml                  # unit matrix, integration, demo end-to-end
-│       ├── planguard-gate.yml      # reusable check/gate workflow (workflow_call)
+│       ├── traceimpact-gate.yml      # reusable check/gate workflow (workflow_call)
 │       └── release.yml             # tag/version check, build, PyPI trusted publishing
 ├── docs/                           # user and contributor documentation
 │   ├── adr/                        # architecture decision records
 │   └── research/                   # stage assessments and competitive analysis
 ├── demo/                           # Stage 2/3 demo project
 │   └── ecommerce/                  # Stage 4 deterministic e-commerce demo app (schema, seed, raw+ORM, configs, runbook)
-├── src/planguard/                  # package source (see docs/architecture.md)
+├── src/traceimpact/                  # package source (see docs/architecture.md)
 └── tests/
     ├── conftest.py
     ├── fixtures/                   # EXPLAIN JSON, ORM, migration-history fixtures
@@ -309,7 +321,7 @@ Module-by-module responsibilities are described in
 - **Typing:** `from __future__ import annotations` everywhere; public functions
   carry type hints. Pydantic v2 models are used for all data that crosses a
   boundary (config, plans, runs, baselines, reports, API payloads).
-- **Errors:** raise subclasses of `PlanGuardError` (`ConfigurationError`,
+- **Errors:** raise subclasses of `TraceImpactError` (`ConfigurationError`,
   `ConnectionError`, `AdapterError` / `UnsupportedDatabaseError`,
   `PlanParseError`, `SqlParseError`, `BenchmarkError`, `IsolationError`,
   `StorageError`, `RegressionDetected`). Each carries a stable `exit_code`; the
@@ -383,18 +395,18 @@ Add a renderer and template in `reporting/` and wire the format name into
 
 Stage 4 e-commerce demo (raw SQL + SQLAlchemy ORM, N+1 example, parameter
 sweeps, regression/fix migrations, scratch isolation, drift, impact, compose,
-verify, reports). From `demo/ecommerce/` with `PLANGUARD_DATABASE_URL` set:
+verify, reports). From `demo/ecommerce/` with `TRACEIMPACT_DATABASE_URL` set:
 
 ```bash
-planguard doctor --config planguard.yml
-planguard scan --dir . --check-db
-planguard benchmark --config planguard.yml --label main
-planguard check --config planguard.yml --baseline main --all-queries --no-publish
-planguard gate --config planguard-regression.yml --baseline main          # exit 10
-planguard impact analyze --config planguard-regression.yml --migration migrations/002_regression.sql --no-code
-planguard verify --config planguard-regression.yml --file migrations/003_fix.sql --no-lock-probe
-planguard drift --config planguard.yml --replay --no-fail
-planguard code map --config planguard.yml --json
+traceimpact doctor --config traceimpact.yml
+traceimpact scan --dir . --check-db
+traceimpact benchmark --config traceimpact.yml --label main
+traceimpact check --config traceimpact.yml --baseline main --all-queries --no-publish
+traceimpact gate --config traceimpact-regression.yml --baseline main          # exit 10
+traceimpact impact analyze --config traceimpact-regression.yml --migration migrations/002_regression.sql --no-code
+traceimpact verify --config traceimpact-regression.yml --file migrations/003_fix.sql --no-lock-probe
+traceimpact drift --config traceimpact.yml --replay --no-fail
+traceimpact code map --config traceimpact.yml --json
 ```
 
 Full runbook, expected results and honest limitations:
@@ -407,8 +419,8 @@ instrumentation, N+1 capture vs batched fix, analysis and comparison):
 cd demo/ecommerce
 python scripts/setup_demo_db.py --recreate --orders 1000
 python scripts/runtime_demo.py --dsn <printed DEMO_DATABASE_URL> --requests 5
-planguard runtime analyze reports/runtime/before.json
-planguard runtime compare reports/runtime/before.json reports/runtime/after.json
+traceimpact runtime analyze reports/runtime/before.json
+traceimpact runtime compare reports/runtime/before.json reports/runtime/after.json
 ```
 
 The runtime script writes ignored capture files under `reports/runtime/`.
@@ -418,14 +430,14 @@ fixed data; millisecond timings are illustrative local measurements.
 Original Stage 2/3 demo: see [demo.md](demo.md). The short version:
 
 ```bash
-export PLANGUARD_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+export TRACEIMPACT_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
 cd demo
-planguard benchmark --label main
-planguard gate --baseline main
-planguard gate --config planguard-regression.yml --baseline main   # exit 10
-planguard impact analyze --config planguard-regression.yml --migration migrations/002_regression.sql --no-code
-planguard verify --config planguard-regression.yml --file migrations/003_fix.sql
-planguard check --config planguard-regression.yml --all-queries --no-publish
+traceimpact benchmark --label main
+traceimpact gate --baseline main
+traceimpact gate --config traceimpact-regression.yml --baseline main   # exit 10
+traceimpact impact analyze --config traceimpact-regression.yml --migration migrations/002_regression.sql --no-code
+traceimpact verify --config traceimpact-regression.yml --file migrations/003_fix.sql
+traceimpact check --config traceimpact-regression.yml --all-queries --no-publish
 ```
 
 ## Submitting changes

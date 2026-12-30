@@ -1,6 +1,6 @@
 # Architecture
 
-PlanGuard is a Python library and CLI that turns PostgreSQL execution plans,
+TraceImpact is a Python library and CLI that turns PostgreSQL execution plans,
 benchmark measurements and baselines into evidence-backed performance findings.
 This document describes the module layout, data flow, core data structures and
 the reasoning behind the main design decisions.
@@ -15,7 +15,7 @@ the reasoning behind the main design decisions.
 3. **Evidence over intuition.** A regression needs a meaningful latency,
    buffer, plan or estimate signal *and* statistical support before it is
    reported as a regression rather than noise.
-4. **Safe by default.** Benchmarks never persist writes, and PlanGuard never
+4. **Safe by default.** Benchmarks never persist writes, and TraceImpact never
    mutates a non-isolated target database unless explicitly told to.
 5. **Preserve the architecture for future intelligence.** Workload
    intelligence, write-cost-aware index analysis, code-to-query attribution and
@@ -46,13 +46,13 @@ migrations + seed ──► Isolation provider ──► benchmark executor ─�
 ## Package layout
 
 ```
-src/planguard/
+src/traceimpact/
 ├── config.py                 # pydantic settings, env expansion, dotenv, default template
 ├── errors.py                 # domain error hierarchy with stable exit codes
 ├── git_utils.py              # git metadata, refs, file-at-ref and diff helpers
 ├── discovery.py              # read-only project/DB discovery, URL validation, connection hints, config generation
 ├── version.py                # single source of the package version (dynamic in pyproject)
-├── __main__.py               # `python -m planguard` entry point
+├── __main__.py               # `python -m traceimpact` entry point
 ├── models/                   # pydantic data models shared across layers
 │   ├── query.py              # Query, parameter combinations
 │   ├── plan.py               # PlanIR, PlanNode, PlanDiff, NodeChange
@@ -143,14 +143,14 @@ src/planguard/
 
 Produced by the SQL parser. Carries:
 
-- `sql` — executable SQL with the `planguard:qid` tag block kept in place;
+- `sql` — executable SQL with the `traceimpact:qid` tag block kept in place;
 - `normalized_sql` — canonical form with comments stripped and all literals and
   placeholders replaced by anonymous placeholders;
 - `fingerprint` — 16 hex chars of `sha256(normalized_sql)`. Literal SQL,
   `:name`, `%(name)s`, `%s` and `$1` forms of the same statement share one
   fingerprint;
 - `name`, `description`, `tags`, `params` (from directives);
-- `comment_qid` — the value of `/* planguard:qid=<id> */` if present;
+- `comment_qid` — the value of `/* traceimpact:qid=<id> */` if present;
 - `parameter_names` — named `:param` placeholders outside quotes/comments.
 
 `Query.id` is the `qid` tag if present, otherwise the declared name (or
@@ -324,13 +324,13 @@ For each expanded query entry:
 
 ### Orchestrator (`benchmark/orchestrator.py`)
 
-`run_benchmark()` resolves the DSN (override → config → `PLANGUARD_DATABASE_URL`
+`run_benchmark()` resolves the DSN (override → config → `TRACEIMPACT_DATABASE_URL`
 → `DATABASE_URL`), expands parameter sets and iterates over dataset sizes. For
 each size it:
 
 - **isolated run** (`scratch`/`docker`): applies `migrations_dir` (with
   include/exclude filters), runs `seed_script` or `seed_sql` with
-  `PLANGUARD_DATABASE_URL` (and `PLANGUARD_DATASET_SIZE`), benchmarks, and for
+  `TRACEIMPACT_DATABASE_URL` (and `TRACEIMPACT_DATASET_SIZE`), benchmarks, and for
   subsequent dataset sizes resets the schema (`DROP SCHEMA public CASCADE;
   CREATE SCHEMA public;`) before re-applying migrations.
 - **non-isolated run** (`isolation.mode: none`, or `--no-isolation`): runs
@@ -345,7 +345,7 @@ aborting the whole run because of one failing query.
 
 | Mode | Behaviour | Requirements |
 |---|---|---|
-| `scratch` | Creates `planguard_<random>` on the same server via the maintenance database (`isolation.database`, default `postgres`), drops it afterwards (terminates sessions first). | `CREATEDB` privilege. |
+| `scratch` | Creates `traceimpact_<random>` on the same server via the maintenance database (`isolation.database`, default `postgres`), drops it afterwards (terminates sessions first). | `CREATEDB` privilege. |
 | `docker` | `docker run -d --rm` an ephemeral container (`isolation.docker_image`, default `postgres:16`) with a random mapped port, waits for readiness, removes it afterwards. | Docker daemon and image. |
 | `none` | Uses the configured database directly. | — |
 
@@ -501,7 +501,7 @@ storage/write fields.
 
 ## Storage (`storage/sqlite_store.py`)
 
-SQLite at `metadata.path` (default `.planguard/planguard.db`), WAL-friendly
+SQLite at `metadata.path` (default `.traceimpact/traceimpact.db`), WAL-friendly
 with a 30 s busy timeout. Tables:
 
 | Table | Contents |
@@ -573,14 +573,14 @@ Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
   non-literal `Find` args, OR predicates are parenthesised, and chains need
   EF/database-receiver evidence so arbitrary C# enumerables are ignored.
 - Each `ExtractedQuery` records file, line, function, class, kind, ORM, qid
-  (from a `/* planguard:qid=… */` tag in the SQL or a nearby
-  `# planguard:qid=…` comment), language and fingerprint. A prose guard
+  (from a `/* traceimpact:qid=… */` tag in the SQL or a nearby
+  `# traceimpact:qid=…` comment), language and fingerprint. A prose guard
   (`_looks_like_sql`) avoids treating documentation strings that merely start
   with a SQL verb as SQL. `code.languages` selects Python and/or C# (`csharp`
   aliases `c#`, `cs`, `dotnet`, `efcore`); `scan`/`init` detect C#/.NET
   projects and generate `languages: ["python", "csharp"]`.
 - `mapper.py` maps each benchmark `Query` to extracted locations:
-  1. **qid match** — the query carries `/* planguard:qid=<id> */` or the
+  1. **qid match** — the query carries `/* traceimpact:qid=<id> */` or the
      source contains a tag with the query's id;
   2. **fingerprint match** — normalized SQL fingerprints are equal.
   `tag_sql()` and `strip_qid()` insert/remove qid comments;
@@ -605,7 +605,7 @@ Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
 
 ## Discovery and onboarding (`discovery.py`)
 
-`planguard scan` and `planguard init` share a read-only discovery pass:
+`traceimpact scan` and `traceimpact init` share a read-only discovery pass:
 
 - detects frameworks/ORMs and migration tools from manifests and layout
   (Django, Flask, FastAPI, SQLAlchemy, Alembic, Prisma, TypeORM, Sequelize,
@@ -618,7 +618,7 @@ Stored benchmark runs carry their own kind (`benchmark`, `analyze`, `compare`,
 
 No project code is executed and no database is modified. Credentials are
 masked via `mask_dsn` in human and JSON output. `init` writes a commented
-`planguard.yml` tailored to what was found, exports embedded SQL to
+`traceimpact.yml` tailored to what was found, exports embedded SQL to
 `queries/discovered.sql` when no query files exist, and falls back to
 `queries/example.sql` with `--example`.
 
@@ -655,8 +655,8 @@ without requiring a live database:
 5. **Persistence**: `ImpactRecord`s are stored with a content-addressed id;
    re-saving the same impact preserves verification status of candidates.
 
-`planguard impact analyze|list|show|candidates|compose|delete` exposes this as
-a CLI; `planguard check` uses `selection.py` to pick only affected queries for
+`traceimpact impact analyze|list|show|candidates|compose|delete` exposes this as
+a CLI; `traceimpact check` uses `selection.py` to pick only affected queries for
 a PR.
 
 **Live introspection and drift** (`drift.py`, `adapters/postgres/adapter.py`):
@@ -709,7 +709,7 @@ the empirical probe is the real contention signal.
 - `context.py` detects GitHub Actions/PR context from `GITHUB_*` variables and
   the event payload, or GitLab CI/MR context from `GITLAB_CI`/`CI_*` variables
   (project id/path, commit SHA, MR IID/target branch, API URL, pipeline
-  source), with `PLANGUARD_*` overrides for local simulation and a `local`
+  source), with `TRACEIMPACT_*` overrides for local simulation and a `local`
   fallback. `ci.provider` (`auto|github|gitlab|local|none`) can force a
   provider; `auto` selects GitHub or GitLab when the matching repository/
   project and token are present.
@@ -718,34 +718,39 @@ the empirical probe is the real contention signal.
   engine.
 - `provider.py` defines a provider-neutral publishing interface; `github.py`
   creates/updates a Check run named by `ci.check_name` and one PR comment
-  identified by `<!-- planguard:summary -->`; `gitlab.py` posts a commit status
+  identified by `<!-- traceimpact:summary -->`; `gitlab.py` posts a commit status
   for the pipeline commit and creates/updates one MR note with the same marker
   (updating in place after paginating existing notes). Both use the shared
   stdlib `urllib` transport in `http.py`. Tokens are never serialised into
   reports.
 - `summary.py` renders the Markdown/terminal check summary (selection reasons,
   findings, reports, baseline).
-- `planguard check` orchestrates selection, benchmark/compare, report writing
+- `traceimpact check` orchestrates selection, benchmark/compare, report writing
   and publishing, and exits with the same stable codes as `gate`. Other CI
   providers can implement the same interface without changing `check`.
 
 ## Packaging and release
 
-- `pyproject.toml` uses a dynamic version read from `planguard/version.py`,
+- `pyproject.toml` uses a dynamic version read from `traceimpact/version.py`,
   PEP 639 license metadata (`license = "MIT"`, `license-files = ["LICENSE"]`),
   and ships `reporting/templates/*.html` and `*.md` as package data. Optional
   extras: `api` (FastAPI/uvicorn) and `dev` (pytest/coverage/pyflakes).
-  `planguard` (console script) and `python -m planguard` are equivalent.
+  `traceimpact` (console script) and `python -m traceimpact` are equivalent.
 - `.github/workflows/release.yml` runs on `v*` tags/workflow dispatch: asserts
   the tag matches `__version__`, builds sdist/wheel with `python -m build`,
-  runs `twine check` plus wheel-content/entry-point/metadata checks, smoke
-  tests a clean-venv wheel install on Ubuntu/Windows/macOS × Python 3.10/3.13,
-  publishes to PyPI via trusted publishing (`pypa/gh-action-pypi-publish`) and
-  creates a GitHub release with the artifacts when run from a tag.
+  runs `twine check` plus wheel-content/entry-point/legacy-shim/metadata
+  checks, smoke tests clean-venv wheel installs (including the deprecated
+  `planguard` import/CLI and `migrate --dry-run --json`) on
+  Ubuntu/Windows/macOS × Python 3.10/3.13, publishes to PyPI via trusted
+  publishing (`pypa/gh-action-pypi-publish` in the protected `pypi`
+  environment; tag-only) and creates a GitHub release with the artifacts in
+  the `github-release` environment when run from a tag. All repository
+  Actions are pinned to immutable commit SHAs and checkouts disable persisted
+  credentials.
 
 ## Optional REST API
 
-`api/app.py` (`planguard serve`, requires the `api` extra) exposes:
+`api/app.py` (`traceimpact serve`, requires the `api` extra) exposes:
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -771,11 +776,17 @@ the empirical probe is the real contention signal.
 | GET | `/api/v1/verifications` | List stored verification results. |
 | GET | `/api/v1/verifications/{id}` | Verification result detail. |
 
-The API has no authentication and binds to `127.0.0.1:8765` by default.
+The API binds to `127.0.0.1:8765` by default. A non-loopback bind requires
+`--allow-remote` plus a 16+ character `TRACEIMPACT_API_TOKEN`; when the token is
+set (locally or remotely) every route requires `Authorization: Bearer <token>`.
+Optional `TRACEIMPACT_API_TOKEN` enables bearer auth on loopback. CORS is off
+unless explicit non-wildcard `--allow-origin` values are supplied, trusted-host
+validation allows loopback by default, and API docs are disabled by default in
+remote mode. See [security.md](security.md#api-access-controls).
 
 ## Errors and exit codes
 
-`errors.py` defines `PlanGuardError` with `message`, optional `hint` and a
+`errors.py` defines `TraceImpactError` with `message`, optional `hint` and a
 class-level `exit_code`. The CLI group catches domain errors, prints
 `Error: …` / `Hint: …`, and exits with the code. `RegressionDetected` carries
 the failing findings and uses exit code `10`.
@@ -794,7 +805,7 @@ the failing findings and uses exit code `10`.
   and cached plans. It is **session-cold only**; PostgreSQL shared buffers and
   the OS page cache are not flushed.
 - Each run stores environment metadata under `run.metadata["environment"]`
-  (PlanGuard/Python/PostgreSQL versions, platform, profile/cache policy,
+  (TraceImpact/Python/PostgreSQL versions, platform, profile/cache policy,
   sample counts, concurrency, dataset size, key server settings where
   available).
 - `analysis/statistics.py` and `analysis/regression.py` add coefficient of
@@ -849,7 +860,7 @@ the failing findings and uses exit code `10`.
 - `connection_failure_hint()` maps common PostgreSQL failures (auth, refused,
   timeout, missing database/role, DNS, SSL, `too many clients`) to actionable
   guidance; it is used by connection paths and `doctor`.
-- `planguard doctor` reports platform, config, benchmark policy, URL source
+- `traceimpact doctor` reports platform, config, benchmark policy, URL source
   and connectivity, extensions, Docker, git, store, query files, migrations and
   seed scripts, with platform-aware (PowerShell vs POSIX) next steps.
 
@@ -962,9 +973,9 @@ returns a `RuntimeComparisonReport` keyed by observed operation:
 
 ### CLI and storage (`cli/commands/runtime.py`, `storage/sqlite_store.py`)
 
-- `planguard runtime analyze` accepts a capture file or `stored:LABEL` /
+- `traceimpact runtime analyze` accepts a capture file or `stored:LABEL` /
   `--stored LABEL`, optional `--save-label`, threshold overrides,
-  `terminal|json` output and `-o FILE`; `planguard runtime compare` accepts two
+  `terminal|json` output and `-o FILE`; `traceimpact runtime compare` accepts two
   capture references with `--min-requests`, `--format`, `-o` and
   `--fail-on-regression` (exit `10` on overall `regressed`/`mixed`).
 - `SQLiteStore` adds `save_runtime_capture`, `get_runtime_capture`,
@@ -988,7 +999,7 @@ returns a `RuntimeComparisonReport` keyed by observed operation:
 - **New source language for code attribution** — extend
   `code_attribution/extractor.py`; the mapper and qid/fingerprint matching are
   language-agnostic.
-- **New CI provider** — implement the provider interface in `planguard/ci/`
+- **New CI provider** — implement the provider interface in `traceimpact/ci/`
   and resolve it from `ci.provider`; `check` does not need provider-specific
   code.
 - **New fix candidate kind** — extend `impact/candidates.py` and the

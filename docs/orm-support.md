@@ -1,6 +1,6 @@
 # ORM and query-builder extraction
 
-PlanGuard's `planguard code` command statically scans Python and C# source files
+TraceImpact's `traceimpact code` command statically scans Python and C# source files
 for SQL and reconstructs **representative** SQL for common ORM query-builder
 chains. The goal is attribution and fingerprinting for drift/impact analysis
 ("this function reads these tables/columns"), not byte-for-byte reproduction of
@@ -138,7 +138,7 @@ Reconstructed SQL is intentionally canonical, not a copy of runtime SQL:
 - `CountAsync` / `exists` / `first` may compile to `SELECT count(*)` or `LIMIT 1`
   at runtime; the representative shape preserves the table and predicates.
 - `Include`/`select_related`/`selectinload` can add JOINs or extra queries at
-  runtime; PlanGuard does not synthesize loader statements. N+1 discovery relies
+  runtime; TraceImpact does not synthesize loader statements. N+1 discovery relies
   on the source scan/project heuristics, not on static reconstruction of every
   lazy load.
 - Values bound at runtime are placeholders in both forms; literal constants that
@@ -159,7 +159,7 @@ Evidence labels used in the Stage 4 handoff:
 |---|---|---|
 | Static extraction fixtures + refusal tests | Unit-tested | 8 SQLAlchemy, 7 Django, 7 EF Core queries; all refused fixtures return `[]`; attribution/line/fingerprint checks |
 | SQLAlchemy runtime compile comparison | Real-environment-validated (local) | SQLAlchemy 2.0.38 in the implementation environment; `select(...)` statements compiled with the PostgreSQL dialect and compared clause-by-clause against extracted SQL (`test_sqlalchemy_static_sql_matches_runtime_compiled_queries`) |
-| Django runtime compile comparison | Real-environment-validated (local, optional) | Django 6.0.11 installed into a temporary directory outside the repository (`%TEMP%\opencode\planguard-django`); `QuerySet.query.sql_with_params()` compared against extracted SQL when `PYTHONPATH` includes that directory. The normal test suite skips this test when Django is absent. |
+| Django runtime compile comparison | Real-environment-validated (local, optional) | Django 6.0.11 installed into a temporary directory outside the repository (`%TEMP%\opencode\traceimpact-django`); `QuerySet.query.sql_with_params()` compared against extracted SQL when `PYTHONPATH` includes that directory. The normal test suite skips this test when Django is absent. |
 | EF Core runtime `ToQueryString()` | Real-environment-validated (local probe, not a CI dependency) | .NET EF Core 10.0.8 + Npgsql.EntityFrameworkCore.PostgreSQL 10.0.2 probe under `%TEMP%\opencode\efprobe` printed SQL for `RecentPaid`, `PageTotals`, `PaidCount` (Where shape), `HasLargeOrder`, `Search`. Tables, predicates, ordering, pagination, `StartsWith` → `LIKE 'A%'`, and `Include` → `INNER JOIN` matched the semantic expectations described above. |
 | Other ORMs/frameworks | Not yet verified | SQLModel, Tortoise, Peewee, Dapper, Prisma, TypeORM, Hibernate/JPA, ActiveRecord, etc. are not covered. |
 | All databases/dialects | Not yet verified | The extractor targets PostgreSQL-oriented SQL; other dialects rely on sqlglot and are not runtime-validated. |
@@ -205,11 +205,11 @@ python -m pytest -o addopts="" -q tests/unit/test_orm_validation.py tests/unit/t
 
 # Optional Django runtime comparison (Django is not a project dependency)
 # Install Django into a scratch target outside the repo, then add it to PYTHONPATH.
-python -m pip install --target "%TEMP%/planguard-django" django
-PYTHONPATH="%TEMP%/planguard-django" python -m pytest -o addopts="" -q tests/unit/test_orm_validation.py
+python -m pip install --target "%TEMP%/traceimpact-django" django
+PYTHONPATH="%TEMP%/traceimpact-django" python -m pytest -o addopts="" -q tests/unit/test_orm_validation.py
 ```
 
-No Django or .NET package was added to PlanGuard's dependencies or CI by this
+No Django or .NET package was added to TraceImpact's dependencies or CI by this
 validation; those runtime probes are optional evidence, not persistent test
 requirements.
 
@@ -253,7 +253,7 @@ coverage below.
 - `Include`/`select_related`/`selectinload` loader queries are not synthesized
   statically, so their extra JOINs or N+1 follow-ups are not attributed to
   distinct query fingerprints by the static extractor. Use the opt-in Python
-  runtime instrumentation (`planguard.runtime`) to observe actual executed
+  runtime instrumentation (`traceimpact.runtime`) to observe actual executed
   statements, N+1 loops and endpoint attribution.
 - Runtime integrations cover Python only (SQLAlchemy, PEP 249/psycopg2-style
   connections, Django `execute_wrapper`, WSGI/ASGI). Native EF Core/Npgsql

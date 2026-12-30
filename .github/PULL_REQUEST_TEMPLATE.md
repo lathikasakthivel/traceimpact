@@ -14,10 +14,10 @@
 
 <!-- Commands run and actual results. Label anything not run. -->
 
-- [ ] `python -m pyflakes src/planguard tests`
+- [ ] `python -m pyflakes src/traceimpact tests`
 - [ ] `python -m pytest -o addopts="" -q -m "not integration"`
 - [ ] Integration tests with PostgreSQL (when relevant):
-      `PLANGUARD_TEST_DATABASE_URL=... python -m pytest -o addopts="" -q -m integration tests/integration`
+      `TRACEIMPACT_TEST_DATABASE_URL=... python -m pytest -o addopts="" -q -m integration tests/integration`
 - [ ] Demo or manual check (describe)
 
 ## Compatibility and safety

@@ -1,17 +1,24 @@
 # Configuration reference
 
-PlanGuard is configured by `planguard.yml` (also accepted: `planguard.yaml`,
-`.planguard.yml`, `.planguard.yaml`). PlanGuard looks for the file in the
+TraceImpact is configured by `traceimpact.yml` (also accepted: `traceimpact.yaml`,
+`.traceimpact.yml`, `.traceimpact.yaml`). TraceImpact looks for the file in the
 current directory and its parents; `--config PATH` on any command points at a
 specific file. If no file is found, built-in defaults are used and the current
 directory is treated as the project root.
+
+For existing PlanGuard projects only, if no canonical TraceImpact config file is
+found, legacy `planguard.yml`/`planguard.yaml`/`.planguard.yml`/`.planguard.yaml`
+files are still discovered and loaded (with a migration note where relevant).
+Canonical files always take precedence. Run `traceimpact migrate --dry-run` to
+review the non-destructive copy of legacy config/state before migrating; see
+[migration.md](migration.md).
 
 Relative paths in the configuration (query globs, migrations, seed scripts,
 the metadata store, report files, `code.roots`) are resolved against the
 directory that contains the config file.
 
-`planguard init` inspects the project and writes a tailored, commented template
-of this file; `planguard scan` reports what it discovered without writing
+`traceimpact init` inspects the project and writes a tailored, commented template
+of this file; `traceimpact scan` reports what it discovered without writing
 anything.
 
 ---
@@ -22,7 +29,7 @@ Any string value in the YAML can reference environment variables:
 
 ```yaml
 database:
-  url: ${PLANGUARD_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
+  url: ${TRACEIMPACT_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
 ```
 
 | Syntax | Behaviour |
@@ -37,25 +44,49 @@ A `.env` file in the project directory (the config file's directory, or the
 current directory when no config exists) is loaded before `${VAR}` expansion.
 Simple `KEY=VALUE` lines, `#` comments and optional single/double quotes are
 supported. Existing environment variables always win: `.env` never overrides
-them. This makes `planguard check` work locally with the same secrets/URLs as
+them. This makes `traceimpact check` work locally with the same secrets/URLs as
 CI without exporting them manually.
 
-### Environment variables read by PlanGuard
+### Environment variables read by TraceImpact
 
 | Variable | Used by | Purpose |
 |---|---|---|
-| `PLANGUARD_DATABASE_URL` | all database commands | Fallback database URL when neither `--db` nor `database.url` is set. |
+| `TRACEIMPACT_DATABASE_URL` | all database commands | Fallback database URL when neither `--db` nor `database.url` is set. |
 | `DATABASE_URL` | all database commands | Last-resort fallback database URL. |
-| `PLANGUARD_DATASET_SIZE` | seed scripts | Requested dataset size for the current isolated run. |
-| `PLANGUARD_TEST_DATABASE_URL` | integration tests | PostgreSQL maintenance URL for `tests/integration`. |
+| `TRACEIMPACT_DATASET_SIZE` | seed scripts | Requested dataset size for the current isolated run. |
+| `TRACEIMPACT_TEST_DATABASE_URL` | integration tests | PostgreSQL maintenance URL for `tests/integration`. |
 | `GITHUB_ACTIONS`, `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY`, `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_BASE_REF`, `GITHUB_HEAD_REF`, `GITHUB_SERVER_URL`, `GITHUB_API_URL`, `GITHUB_RUN_ID`, `GITHUB_ACTOR` | `check` | GitHub Actions / PR context detection. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `check` | Token used to publish the Check run and PR comment. |
 | `GITLAB_CI`, `CI_SERVER_NAME`, `CI_SERVER_URL`, `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_PROJECT_PATH`, `CI_COMMIT_SHA`, `CI_COMMIT_REF_NAME`, `CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`, `CI_PIPELINE_SOURCE`, `GITLAB_USER_LOGIN` | `check` | GitLab CI / merge-request context detection. |
-| `PLANGUARD_GITLAB_TOKEN` / `GITLAB_TOKEN` / `GL_TOKEN` | `check` | Token used to publish the GitLab commit status and merge-request note (`PLANGUARD_GITLAB_TOKEN` takes precedence). |
-| `PLANGUARD_BASE_REF`, `PLANGUARD_HEAD_REF`, `PLANGUARD_PR_NUMBER`, `PLANGUARD_REPOSITORY`, `PLANGUARD_PROJECT_ID`, `PLANGUARD_GITHUB_TOKEN`, `PLANGUARD_GITLAB_TOKEN` | `check` | Local/offline overrides for simulating a PR context. |
+| `TRACEIMPACT_GITLAB_TOKEN` / `GITLAB_TOKEN` / `GL_TOKEN` | `check` | Token used to publish the GitLab commit status and merge-request note (`TRACEIMPACT_GITLAB_TOKEN` takes precedence). |
+| `TRACEIMPACT_BASE_REF`, `TRACEIMPACT_HEAD_REF`, `TRACEIMPACT_PR_NUMBER`, `TRACEIMPACT_REPOSITORY`, `TRACEIMPACT_PROJECT_ID`, `TRACEIMPACT_GITHUB_TOKEN`, `TRACEIMPACT_GITLAB_TOKEN` | `check` | Local/offline overrides for simulating a PR context. |
 
-Database URL precedence: `--db URL` → `database.url` → `PLANGUARD_DATABASE_URL`
-→ `DATABASE_URL`.
+### Legacy PlanGuard environment aliases
+
+Existing environments that still export `PLANGUARD_*` names continue to work.
+Canonical `TRACEIMPACT_*` variables always take precedence when both are set;
+`DATABASE_URL` and the CI/provider-native variables retain their existing
+fallbacks. Supported aliases include:
+
+| Canonical | Legacy alias accepted |
+|---|---|
+| `TRACEIMPACT_DATABASE_URL` | `PLANGUARD_DATABASE_URL` |
+| `TRACEIMPACT_DATASET_SIZE` | `PLANGUARD_DATASET_SIZE` |
+| `TRACEIMPACT_TEST_DATABASE_URL` | `PLANGUARD_TEST_DATABASE_URL` |
+| `TRACEIMPACT_GITLAB_TOKEN` | `PLANGUARD_GITLAB_TOKEN` |
+| `TRACEIMPACT_GITHUB_TOKEN` | `PLANGUARD_GITHUB_TOKEN` |
+| `TRACEIMPACT_BASE_REF`, `TRACEIMPACT_HEAD_REF`, `TRACEIMPACT_PR_NUMBER`, `TRACEIMPACT_REPOSITORY`, `TRACEIMPACT_PROJECT_ID` | matching `PLANGUARD_*` overrides |
+| `TRACEIMPACT_CONFIG`, `TRACEIMPACT_DB_URL`, `TRACEIMPACT_ALL_QUERIES`, `TRACEIMPACT_BASELINE`, `TRACEIMPACT_BASELINE_FILE`, `TRACEIMPACT_EXTRA_ARGS`, `TRACEIMPACT_FAIL_ON`, `TRACEIMPACT_MODE`, `TRACEIMPACT_PUBLISH`, `TRACEIMPACT_REPORT_DIR`, `TRACEIMPACT_INSTALL_SPEC` | matching `PLANGUARD_*` aliases (workflow/action inputs) |
+
+Seed scripts receive `TRACEIMPACT_DATABASE_URL` and `TRACEIMPACT_DATASET_SIZE`
+plus the matching `PLANGUARD_*` aliases during the compatibility window. Legacy
+`/* planguard:qid=<id> */` tags and `<!-- planguard:summary -->` markers are
+also recognised. Deprecated aliases are planned for removal no earlier than
+`1.0.0`; see [migration.md](migration.md) for the full compatibility matrix.
+
+Database URL precedence: `--db URL` → `database.url` →
+`TRACEIMPACT_DATABASE_URL` (or legacy `PLANGUARD_DATABASE_URL`) →
+`DATABASE_URL`.
 
 ---
 
@@ -65,14 +96,14 @@ Database URL precedence: `--db URL` → `database.url` → `PLANGUARD_DATABASE_U
 project: my-app                      # name used in reports and the API
 
 database:
-  url: ${PLANGUARD_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
+  url: ${TRACEIMPACT_DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/postgres}
   adapter: postgres                  # adapter registry key (only "postgres" ships today)
   connect_timeout: 5                 # seconds
   statement_timeout_ms: 120000       # cap for EXPLAIN ANALYZE / measured statements
 
 metadata:
   store: sqlite                      # only "sqlite" ships today
-  path: .planguard/planguard.db
+  path: .traceimpact/traceimpact.db
 
 benchmarks:
   profile: standard                  # quick (5/1) | standard (20/3) | thorough (50/10)
@@ -120,9 +151,9 @@ regression:
   warning_score: 35                  # score at/above which severity becomes warning
 
 code:
-  roots: ["."]                       # directories/files scanned by `planguard code`
+  roots: ["."]                       # directories/files scanned by `traceimpact code`
   languages: ["python"]              # python, csharp (aliases: c#, cs, dotnet, efcore)
-  exclude: [".venv", "venv", "node_modules", ".git", "build", "dist", ".planguard"]
+  exclude: [".venv", "venv", "node_modules", ".git", "build", "dist", ".traceimpact"]
 
 isolation:
   mode: scratch                      # scratch | docker | none
@@ -134,11 +165,11 @@ isolation:
 ci:
   baseline: main                     # default baseline ref for gate / check / verify
   fail_on: warning                   # optional; overrides thresholds.gate_fail_on (none|warning|critical)
-  report: planguard-report.html
-  json_report: planguard-report.json
-  markdown_report: planguard-report.md
+  report: traceimpact-report.html
+  json_report: traceimpact-report.json
+  markdown_report: traceimpact-report.md
   provider: auto                     # auto | github | gitlab | local | none
-  check_name: PlanGuard              # GitHub Check run / GitLab commit status name
+  check_name: TraceImpact              # GitHub Check run / GitLab commit status name
   publish_check: true                # publish the Check run (GitHub) / commit status (GitLab)
   publish_comment: true              # publish/update the PR/MR summary comment or note
   changed_queries_only: true         # check benchmarks only affected queries when true
@@ -165,7 +196,7 @@ catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
 ### `database`
 
 - `adapter` selects the implementation registered in
-  `planguard.adapters`. PostgreSQL is the only adapter in this release.
+  `traceimpact.adapters`. PostgreSQL is the only adapter in this release.
 - `statement_timeout_ms` is applied to benchmark sessions as a safety cap.
   Individual queries can override it per run via the `benchmarks.timeout_ms`
   setting (used when measuring writes).
@@ -186,9 +217,9 @@ catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
   Migration scripts are executed with the adapter's script runner, so they may
   contain multiple statements, `CREATE EXTENSION`, etc.
 - `seed_script` is executed with the current Python interpreter, with the
-  project root as working directory. It receives `PLANGUARD_DATABASE_URL`
+  project root as working directory. It receives `TRACEIMPACT_DATABASE_URL`
   pointing at the isolated database and, when dataset scaling is active,
-  `PLANGUARD_DATASET_SIZE`. `PYTHONPATH` defaults to the project root.
+  `TRACEIMPACT_DATASET_SIZE`. `PYTHONPATH` defaults to the project root.
   A non-zero exit fails the run with exit code `6`.
 - `seed_sql` runs a `.sql` file through the adapter instead. If both are set,
   `seed_script` wins.
@@ -208,7 +239,7 @@ catches typos such as `thresholds.latency` instead of `thresholds.latency_pct`.
   `DISCARD ALL` before each query's warm-up to reset session state and cached
   plans. **`cold` is session-cold only** — it does not flush PostgreSQL shared
   buffers or the OS page cache, and is not equivalent to a database restart.
-- Every run stores environment metadata (PlanGuard/Python/PostgreSQL versions,
+- Every run stores environment metadata (TraceImpact/Python/PostgreSQL versions,
   platform, profile, cache mode, iterations, warm-up, concurrency, dataset
   size, key server settings where available) in
   `run.metadata["environment"]`. Comparisons use this to flag environments
@@ -270,54 +301,54 @@ changing individual thresholds.
 
 ### `code`
 
-Used by `planguard code extract` and `planguard code map`. `roots` may be
+Used by `traceimpact code extract` and `traceimpact code map`. `roots` may be
 directories or files relative to the project root; `exclude` directory names
 are skipped while walking. Supported `languages` are `python` (default) and
 `csharp` (aliases `c#`, `cs`, `dotnet`, `efcore`). Python extraction includes
 raw SQL, Django `raw()`, SQLAlchemy/Django builder reconstruction for common
 patterns and refusal of untranslatable builders; C# extraction covers EF Core
-raw/interpolated SQL and common LINQ chains. `planguard init` adds `csharp` to
+raw/interpolated SQL and common LINQ chains. `traceimpact init` adds `csharp` to
 generated configs when a C#/.NET project is detected.
 
 ### `isolation`
 
 | Mode | How the database is prepared | Requires | When to use |
 |---|---|---|---|
-| `scratch` | Creates `planguard_<random>` on the same server via the maintenance DB (`isolation.database`), applies migrations + seed, drops the DB afterwards (terminating sessions first). | `CREATEDB` privilege on the maintenance DB. | Default. Fast, local, works with a normal PostgreSQL install. |
+| `scratch` | Creates `traceimpact_<random>` on the same server via the maintenance DB (`isolation.database`), applies migrations + seed, drops the DB afterwards (terminating sessions first). | `CREATEDB` privilege on the maintenance DB. | Default. Fast, local, works with a normal PostgreSQL install. |
 | `docker` | `docker run -d --rm` with `docker_image`, random host port, waits for readiness, removes the container afterwards. | Docker daemon and the image (pulled on first use). | Complete version isolation, no `CREATEDB` needed on your server. |
 | `none` | Uses the configured database as-is; migrations and seed are skipped unless `benchmarks.setup_target: true`. | — | Benchmarking a staging/replica database or a database you manage yourself. |
 
 `keep: true` leaves the scratch database or container in place after the run
 so you can inspect it; the name is printed in the run output. `--no-isolation`
-on a command forces `none` for that invocation. `PLANGUARD_DATABASE_URL` must
+on a command forces `none` for that invocation. `TRACEIMPACT_DATABASE_URL` must
 point at a maintenance database (e.g. `postgres`) when using `scratch`, because
-PlanGuard creates the throw-away database on the same server.
+TraceImpact creates the throw-away database on the same server.
 
 ### `ci`
 
-- `baseline` is the default baseline label/id for `planguard gate`,
-  `planguard check` and `planguard verify`.
+- `baseline` is the default baseline label/id for `traceimpact gate`,
+  `traceimpact check` and `traceimpact verify`.
 - `fail_on` is optional. **Failure precedence: `--fail-on` CLI option →
   `ci.fail_on` → `thresholds.gate_fail_on`.**
 - `report`, `json_report`, `markdown_report` name the files written by
-  `planguard gate` and `planguard check` under `--report-dir` (or the project
+  `traceimpact gate` and `traceimpact check` under `--report-dir` (or the project
   root). They write all three formats unless disabled with `--no-html`,
   `--no-json` or `--no-markdown`.
 - `provider` selects the PR/check reporting provider: `auto` (default) uses
   GitHub when a GitHub repository and token (`GITHUB_TOKEN`/`GH_TOKEN`) are
   present, GitLab when GitLab CI context and a token
-  (`PLANGUARD_GITLAB_TOKEN`/`GITLAB_TOKEN`/`GL_TOKEN`) are present, otherwise
+  (`TRACEIMPACT_GITLAB_TOKEN`/`GITLAB_TOKEN`/`GL_TOKEN`) are present, otherwise
   local; `github` and `gitlab` force a provider; `local` prints the Markdown
   summary only; `none` disables provider resolution. Local runs never make
   network calls.
 - `check_name` is the GitHub Check run name and the GitLab commit status name
-  (default `PlanGuard`).
+  (default `TraceImpact`).
 - `publish_check` / `publish_comment` toggle Check run/commit status and
   idempotent PR comment/MR note publishing. GitHub requires `checks: write` and
   `pull-requests: write`; GitLab requires a token with `api` scope. The
-  summary/comment marker is `<!-- planguard:summary -->` in both providers.
+  summary/comment marker is `<!-- traceimpact:summary -->` in both providers.
   `--no-publish` disables both for one run.
-- `changed_queries_only: true` (default) makes `planguard check` benchmark only
+- `changed_queries_only: true` (default) makes `traceimpact check` benchmark only
   queries affected by the detected changes; set to `false` to always benchmark
   the full configured workload. `--all-queries` and `--no-impact` also bypass
   selection for one run.
@@ -333,8 +364,8 @@ PlanGuard creates the throw-away database on the same server.
 Optional section controlling runtime capture defaults and N+1 analysis. All
 keys have defaults; omitting the section or running against a 0.4.0 config is
 fully compatible. A capture is produced by application code using
-`planguard.runtime` (see [docs/architecture.md](architecture.md#stage-5-additions-050))
-and is analyzed/compared offline by `planguard runtime analyze` / `compare`.
+`traceimpact.runtime` (see [docs/architecture.md](architecture.md#stage-5-additions-050))
+and is analyzed/compared offline by `traceimpact runtime analyze` / `compare`.
 
 | Key | Default | Effect |
 |---|---|---|
@@ -394,7 +425,7 @@ the statement's SQL text.
 
 - When a query has **one** parameter set, it is measured as `<name>` with id
   `<name>`.
-- When a query has **multiple** parameter sets, PlanGuard measures each one
+- When a query has **multiple** parameter sets, TraceImpact measures each one
   separately as `<name> #1`, `<name> #2`, … with ids `<id>#1`, `<id>#2`, …
   Each variant gets its own baseline (baseline ids include the query id).
 - `benchmarks.parameter_sweep: false` measures only the first set.
@@ -408,7 +439,7 @@ Named placeholders use `:name` syntax and are converted to psycopg2
 comments, dollar-quoted bodies or `::` casts. Positional `%s` and `$1` styles
 can be written literally if the query needs no named parameters.
 
-`-- write-sql` for `planguard index test` is executed as raw SQL and does
+`-- write-sql` for `traceimpact index test` is executed as raw SQL and does
 **not** translate `:name` placeholders; write literal values there.
 
 ### Query id tags (`qid`)
@@ -417,13 +448,13 @@ Add a comment tag anywhere in the SQL to give a query a stable identity that
 survives renames and links to application code:
 
 ```sql
-/* planguard:qid=checkout_recent_orders */
+/* traceimpact:qid=checkout_recent_orders */
 SELECT ...
 ```
 
 - The qid becomes `Query.id` (and the query id used for baselines and
   matching).
-- `planguard code extract` records the tag and `planguard code map` matches
+- `traceimpact code extract` records the tag and `traceimpact code map` matches
   benchmark queries by qid first, then by SQL fingerprint.
 - The tag is stripped before fingerprint normalisation, so adding or removing
   a qid never changes the SQL fingerprint.
@@ -449,14 +480,14 @@ statement therefore share one fingerprint, which is what lets
   `plan_fingerprint`, `git_commit`, `environment`, `schema_version` and
   `config_hash`. Saving the same baseline twice is idempotent.
 - Labels (`main`, `release-1.4`, …) live in a separate table and point at
-  baselines. `planguard benchmark --label main` binds the new baselines to
+  baselines. `traceimpact benchmark --label main` binds the new baselines to
   `main` and replaces previous bindings for that label; the old baselines stay
   stored and remain addressable by id.
-- `planguard compare` / `gate --baseline <ref>` resolves `latest` (or omitted)
+- `traceimpact compare` / `gate --baseline <ref>` resolves `latest` (or omitted)
   to the newest baseline per query id, a label to the newest baseline per
   query id bound to that label, and a 16-hex-char id to that single baseline.
-- Export/import: `planguard baseline export --label main -o main.json` and
-  `planguard baseline import main.json --label main --replace-label` move
+- Export/import: `traceimpact baseline export --label main -o main.json` and
+  `traceimpact baseline import main.json --label main --replace-label` move
   baselines between machines or CI runs. The file is a JSON array of baseline
   objects (`{"baselines": [...]}` is also accepted).
 
@@ -465,5 +496,5 @@ statement therefore share one fingerprint, which is what lets
 ## Configuration errors
 
 Invalid YAML, unknown keys, wrong types or missing config files exit with code
-`2`. `planguard doctor` checks the config, database connectivity, extensions
+`2`. `traceimpact doctor` checks the config, database connectivity, extensions
 and isolation prerequisites before you run a benchmark or gate.
