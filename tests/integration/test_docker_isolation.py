@@ -217,7 +217,7 @@ def test_docker_benchmark_with_migrations_seed_cleans_up_isolated_container(tmp_
     assert len(runs) == 1
     run = runs[0]
     assert run.metadata["isolation"] == "docker"
-    assert [q.query_id for q in run.queries] == ["orders_by_customer#1"]
+    assert [q.query_id for q in run.queries] == ["orders_by_customer"]
     assert all(q.error is None for q in run.queries), [q.error for q in run.queries]
     assert run.queries[0].rows_returned == 10
     assert "orders" in run.metadata["database_context"]["relation_stats"]
