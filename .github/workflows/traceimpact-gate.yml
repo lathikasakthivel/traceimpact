@@ -1,4 +1,4 @@
-# Reusable PlanGuard performance workflow.
+# Reusable TraceImpact performance workflow.
 #
 # Call it from a workflow in your repository, for example:
 #
@@ -8,18 +8,18 @@
 #     pull-requests: write
 #   jobs:
 #     performance:
-#       uses: <owner>/planguard/.github/workflows/planguard-gate.yml@main
+#       uses: <owner>/traceimpact/.github/workflows/traceimpact-gate.yml@main
 #       with:
-#         config: planguard.yml
+#         config: traceimpact.yml
 #         baseline: main
-#         baseline-file: .planguard-baselines/main.json
-#         install-spec: "git+https://github.com/<owner>/planguard@main"
+#         baseline-file: .traceimpact-baselines/main.json
+#         install-spec: "git+https://github.com/<owner>/traceimpact@main"
 #
 # What it does:
 #   1. starts a throw-away PostgreSQL service container;
-#   2. installs PlanGuard (from PyPI, a git URL, or a local checkout);
+#   2. installs TraceImpact (from PyPI, a git URL, or a local checkout);
 #   3. optionally imports a baseline JSON export and binds it to `baseline`;
-#   4. runs `planguard check` (default) or `planguard gate`:
+#   4. runs `traceimpact check` (default) or `traceimpact gate`:
 #      - check: change-impact analysis, changed-query selection, benchmark,
 #        compare against the target baseline, publish a GitHub Check run and an
 #        idempotent PR summary comment, and write HTML/JSON/Markdown reports;
@@ -29,7 +29,7 @@
 # Exit codes: 0 = passed (or no queries affected), 10 = regressions exceeded the
 # policy, other non-zero values are configuration / connection / isolation errors.
 
-name: PlanGuard Performance Gate (reusable)
+name: TraceImpact Performance Gate (reusable)
 
 on:
   workflow_call:
@@ -42,15 +42,15 @@ on:
         type: string
         default: check
       config:
-        description: Path to planguard.yml (relative to working-directory).
+        description: Path to traceimpact.yml (relative to working-directory).
         type: string
-        default: planguard.yml
+        default: traceimpact.yml
       baseline:
         description: Baseline label or id to compare against. Empty uses ci.baseline from the config.
         type: string
         default: ""
       baseline-file:
-        description: Optional baseline JSON export (from `planguard baseline export`) to import before running.
+        description: Optional baseline JSON export (from `traceimpact baseline export`) to import before running.
         type: string
         default: ""
       fail-on:
@@ -62,9 +62,9 @@ on:
         type: string
         default: postgresql://postgres:postgres@localhost:5432/postgres
       install-spec:
-        description: pip install target for PlanGuard (PyPI name, git URL, or local path).
+        description: pip install target for TraceImpact (PyPI name, git URL, or local path).
         type: string
-        default: planguard
+        default: traceimpact
       python-version:
         type: string
         default: "3.12"
@@ -72,7 +72,7 @@ on:
         type: string
         default: postgres:16
       working-directory:
-        description: Directory that contains planguard.yml.
+        description: Directory that contains traceimpact.yml.
         type: string
         default: "."
       report-dir:
@@ -96,13 +96,13 @@ on:
         type: number
         default: 0
       extra-args:
-        description: Extra arguments appended to the PlanGuard command.
+        description: Extra arguments appended to the TraceImpact command.
         type: string
         default: ""
       artifact-name:
         description: Name of the uploaded reports artifact.
         type: string
-        default: planguard-reports
+        default: traceimpact-reports
 
 permissions:
   contents: read
@@ -111,7 +111,7 @@ permissions:
 
 jobs:
   gate:
-    name: PlanGuard
+    name: TraceImpact
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -131,94 +131,95 @@ jobs:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: ${{ inputs.fetch-depth }}
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ inputs.python-version }}
 
-      - name: Install PlanGuard
+      - name: Install TraceImpact
         env:
-          PLANGUARD_INSTALL_SPEC: ${{ inputs.install-spec }}
+          TRACEIMPACT_INSTALL_SPEC: ${{ inputs.install-spec }}
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "$PLANGUARD_INSTALL_SPEC"
+          python -m pip install "$TRACEIMPACT_INSTALL_SPEC"
 
       - name: Import baseline (optional)
         if: ${{ inputs.baseline-file != '' }}
         env:
-          PLANGUARD_CONFIG: ${{ inputs.config }}
-          PLANGUARD_BASELINE: ${{ inputs.baseline }}
-          PLANGUARD_BASELINE_FILE: ${{ inputs.baseline-file }}
+          TRACEIMPACT_CONFIG: ${{ inputs.config }}
+          TRACEIMPACT_BASELINE: ${{ inputs.baseline }}
+          TRACEIMPACT_BASELINE_FILE: ${{ inputs.baseline-file }}
         run: |
-          args=(--config "$PLANGUARD_CONFIG")
-          if [ -n "$PLANGUARD_BASELINE" ]; then
-            args+=(--label "$PLANGUARD_BASELINE" --replace-label)
+          args=(--config "$TRACEIMPACT_CONFIG")
+          if [ -n "$TRACEIMPACT_BASELINE" ]; then
+            args+=(--label "$TRACEIMPACT_BASELINE" --replace-label)
           fi
-          planguard baseline import "$PLANGUARD_BASELINE_FILE" "${args[@]}"
+          traceimpact baseline import "$TRACEIMPACT_BASELINE_FILE" "${args[@]}"
 
-      - name: Run PlanGuard
+      - name: Run TraceImpact
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PLANGUARD_MODE: ${{ inputs.mode }}
-          PLANGUARD_CONFIG: ${{ inputs.config }}
-          PLANGUARD_BASELINE: ${{ inputs.baseline }}
-          PLANGUARD_FAIL_ON: ${{ inputs.fail-on }}
-          PLANGUARD_DB_URL: ${{ inputs.database-url }}
-          PLANGUARD_REPORT_DIR: ${{ inputs.report-dir }}
-          PLANGUARD_PUBLISH: ${{ inputs.publish }}
-          PLANGUARD_BASE_REF: ${{ inputs.base-ref }}
-          PLANGUARD_ALL_QUERIES: ${{ inputs.all-queries }}
-          PLANGUARD_EXTRA_ARGS: ${{ inputs.extra-args }}
+          TRACEIMPACT_MODE: ${{ inputs.mode }}
+          TRACEIMPACT_CONFIG: ${{ inputs.config }}
+          TRACEIMPACT_BASELINE: ${{ inputs.baseline }}
+          TRACEIMPACT_FAIL_ON: ${{ inputs.fail-on }}
+          TRACEIMPACT_DB_URL: ${{ inputs.database-url }}
+          TRACEIMPACT_REPORT_DIR: ${{ inputs.report-dir }}
+          TRACEIMPACT_PUBLISH: ${{ inputs.publish }}
+          TRACEIMPACT_BASE_REF: ${{ inputs.base-ref }}
+          TRACEIMPACT_ALL_QUERIES: ${{ inputs.all-queries }}
+          TRACEIMPACT_EXTRA_ARGS: ${{ inputs.extra-args }}
         run: |
-          args=(--config "$PLANGUARD_CONFIG" --report-dir "$PLANGUARD_REPORT_DIR")
-          if [ -n "$PLANGUARD_BASELINE" ]; then
-            args+=(--baseline "$PLANGUARD_BASELINE")
+          args=(--config "$TRACEIMPACT_CONFIG" --report-dir "$TRACEIMPACT_REPORT_DIR")
+          if [ -n "$TRACEIMPACT_BASELINE" ]; then
+            args+=(--baseline "$TRACEIMPACT_BASELINE")
           fi
-          if [ -n "$PLANGUARD_FAIL_ON" ]; then
-            args+=(--fail-on "$PLANGUARD_FAIL_ON")
+          if [ -n "$TRACEIMPACT_FAIL_ON" ]; then
+            args+=(--fail-on "$TRACEIMPACT_FAIL_ON")
           fi
-          if [ -n "$PLANGUARD_DB_URL" ]; then
-            args+=(--db "$PLANGUARD_DB_URL")
+          if [ -n "$TRACEIMPACT_DB_URL" ]; then
+            args+=(--db "$TRACEIMPACT_DB_URL")
           fi
-          if [ "$PLANGUARD_MODE" = "gate" ]; then
+          if [ "$TRACEIMPACT_MODE" = "gate" ]; then
             # shellcheck disable=SC2086
-            planguard gate "${args[@]}" $PLANGUARD_EXTRA_ARGS
+            traceimpact gate "${args[@]}" $TRACEIMPACT_EXTRA_ARGS
           else
-            if [ "$PLANGUARD_PUBLISH" = "false" ]; then
+            if [ "$TRACEIMPACT_PUBLISH" = "false" ]; then
               args+=(--no-publish)
             fi
-            if [ -n "$PLANGUARD_BASE_REF" ]; then
-              args+=(--base "$PLANGUARD_BASE_REF")
+            if [ -n "$TRACEIMPACT_BASE_REF" ]; then
+              args+=(--base "$TRACEIMPACT_BASE_REF")
             fi
-            if [ "$PLANGUARD_ALL_QUERIES" = "true" ]; then
+            if [ "$TRACEIMPACT_ALL_QUERIES" = "true" ]; then
               args+=(--all-queries)
             fi
             # shellcheck disable=SC2086
-            planguard check "${args[@]}" $PLANGUARD_EXTRA_ARGS
+            traceimpact check "${args[@]}" $TRACEIMPACT_EXTRA_ARGS
           fi
 
       - name: Publish Markdown report to the job summary
         if: always()
         env:
-          PLANGUARD_REPORT_DIR: ${{ inputs.report-dir }}
+          TRACEIMPACT_REPORT_DIR: ${{ inputs.report-dir }}
         run: |
-          report="$PLANGUARD_REPORT_DIR/planguard-report.md"
+          report="$TRACEIMPACT_REPORT_DIR/traceimpact-report.md"
           if [ ! -f "$report" ]; then
             # Fall back to the first Markdown report if ci.markdown_report was customised.
-            report="$(find "$PLANGUARD_REPORT_DIR" -maxdepth 2 -name '*.md' -type f 2>/dev/null | sort | head -n 1)"
+            report="$(find "$TRACEIMPACT_REPORT_DIR" -maxdepth 2 -name '*.md' -type f 2>/dev/null | sort | head -n 1)"
           fi
           if [ -n "$report" ] && [ -f "$report" ]; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "No Markdown report found in $PLANGUARD_REPORT_DIR" >> "$GITHUB_STEP_SUMMARY"
+            echo "No Markdown report found in $TRACEIMPACT_REPORT_DIR" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload PlanGuard reports
+      - name: Upload TraceImpact reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ inputs.working-directory }}/${{ inputs.report-dir }}

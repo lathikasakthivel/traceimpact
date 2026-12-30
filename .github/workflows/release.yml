@@ -14,8 +14,10 @@ jobs:
     name: Build distributions
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Install build tooling
@@ -29,7 +31,7 @@ jobs:
           import sys
           tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
           sys.path.insert(0, "src")
-          from planguard.version import __version__
+          from traceimpact.version import __version__
           assert tag == __version__, f"tag {tag} != __version__ {__version__}"
           print("version", __version__)
           PY
@@ -48,12 +50,14 @@ jobs:
           metadata = next(n for n in names if n.endswith(".dist-info/METADATA"))
           entry_points = next(n for n in names if n.endswith(".dist-info/entry_points.txt"))
           with zipfile.ZipFile(wheel) as zf:
-              assert b"planguard = planguard.cli.main:cli" in zf.read(entry_points)
+              assert b"traceimpact = traceimpact.cli.main:cli" in zf.read(entry_points)
+              assert b"planguard = traceimpact.cli.main:legacy_main" in zf.read(entry_points)
+              assert "planguard/__init__.py" in names
               license_text = zf.read(metadata).decode("utf-8")
               assert "License-Expression: MIT" in license_text or "License: MIT" in license_text
           print(wheel, "OK")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist
           path: dist/
@@ -68,11 +72,11 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.10", "3.13"]
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: dist
           path: dist
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install wheel from PyPI-style index in a clean environment
@@ -82,19 +86,23 @@ jobs:
           if [ -f venv/bin/python ]; then PY=venv/bin/python; else PY=venv/Scripts/python; fi
           "$PY" -m pip install --upgrade pip
           "$PY" -m pip install "$(ls dist/*.whl | head -n 1)"
-          "$PY" -c "import planguard, planguard.version as v; print('import ok', v.__version__)"
-          if [ -f venv/bin/planguard ]; then CLI=venv/bin/planguard; else CLI=venv/Scripts/planguard.exe; fi
+          "$PY" -c "import traceimpact, traceimpact.version as v; print('import ok', v.__version__)"
+          "$PY" -c "import planguard, planguard.config as legacy, traceimpact.config as canonical; assert legacy is canonical; print('legacy import ok')"
+          if [ -f venv/bin/traceimpact ]; then CLI=venv/bin/traceimpact; else CLI=venv/Scripts/traceimpact.exe; fi
+          if [ -f venv/bin/planguard ]; then LEGACY_CLI=venv/bin/planguard; else LEGACY_CLI=venv/Scripts/planguard.exe; fi
           "$CLI" --version
-          "$PY" -m planguard --version
+          "$LEGACY_CLI" --version
+          "$PY" -m traceimpact --version
       - name: Smoke test CLI commands
         shell: bash
         run: |
-          if [ -f venv/bin/planguard ]; then CLI=venv/bin/planguard; else CLI=venv/Scripts/planguard.exe; fi
+          if [ -f venv/bin/traceimpact ]; then CLI=venv/bin/traceimpact; else CLI=venv/Scripts/traceimpact.exe; fi
           "$CLI" --help
           mkdir -p smoke-project
           cd smoke-project
-          printf 'project: smoke\n' > planguard.yml
+          printf 'project: smoke\n' > traceimpact.yml
           "$CLI" version
+          "$CLI" migrate --dry-run --json
 
   publish:
     name: Publish to PyPI (trusted publishing)
@@ -103,28 +111,36 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/planguard/
+      url: https://pypi.org/project/traceimpact/
     permissions:
+      contents: read
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: dist
           path: dist
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/
         # Configure a PyPI Trusted Publisher for this repository/environment
         # (see docs/development.md "Releasing"). No API token is stored.
+        # Publication is tag-only; workflow_dispatch never reaches this job.
 
   github-release:
     name: GitHub release
     needs: [build, install-test, publish]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment:
+      name: github-release
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: dist
           path: dist
@@ -133,6 +149,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "PlanGuard ${GITHUB_REF_NAME}" \
+            --title "TraceImpact ${GITHUB_REF_NAME}" \
             --notes-file CHANGELOG.md \
             --verify-tag
