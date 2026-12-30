@@ -21,9 +21,12 @@ the only metadata store is a SQLite file in your project
 > hardening are implemented. See [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md),
 > [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md),
 > [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md)
-> and [docs/project-status.md](docs/project-status.md). Live Docker/HypoPG,
-> GitHub/GitLab publishing, hosted CI and PyPI publication remain unverified
-> externally; PyPI ownership must be confirmed before any package publication.
+> and [docs/project-status.md](docs/project-status.md). The repository is public
+> at `https://github.com/lathikasakthivel/traceimpact` and hosted CI passed on
+> the CI-validated commit (`036bd68`). Live Docker/HypoPG, GitHub/GitLab
+> publishing, macOS/reusable-workflow/release-workflow execution and PyPI
+> publication remain unverified externally; PyPI ownership must be confirmed
+> before any package publication.
 
 ---
 
@@ -145,11 +148,10 @@ python -m pip install "traceimpact[dev]"     # + pytest / coverage / pyflakes
 
 The release workflow has been authored and validated locally (sdist/wheel build,
 wheel content checks, clean-venv smoke tests), but it has not yet run on
-GitHub/PyPI. Until the first release is published, install from a source checkout
-(replace `<your-checkout-url>` with your fork/checkout):
+GitHub/PyPI. Until the first release is published, install from a source checkout:
 
 ```bash
-git clone <your-checkout-url> traceimpact
+git clone https://github.com/lathikasakthivel/traceimpact.git
 cd traceimpact
 python -m pip install -e .            # core CLI + library
 python -m pip install -e ".[api]"     # + optional local REST API (FastAPI/uvicorn)

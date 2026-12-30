@@ -4,14 +4,16 @@
 **State:** Stage 5 implementation, **local acceptance testing** (historical
 pre-rename evidence) and the **TraceImpact rename/compatibility/migration,
 security hardening and post-rename local validation** are complete with
-documented limitations (`READY WITH DOCUMENTED LIMITATIONS`); public repository
-identity, push/tag, GitHub release and PyPI publication remain pending explicit
-owner approval. See
+documented limitations (`READY WITH DOCUMENTED LIMITATIONS`); the approved public
+GitHub repository `https://github.com/lathikasakthivel/traceimpact` is published
+(`main` at `4b22cd2`, then CI fix `036bd68`) and hosted CI passed on `036bd68`,
+while tag/GitHub release and PyPI publication remain unperformed and require
+explicit owner approval. See
 [brand migration report](brand/traceimpact-migration-report.md) and
 [external validation report](release/0.5.0-external-validation-report.md).
-Live Docker/HypoPG validation, live
-GitHub/GitLab publishing, hosted CI and PyPI publication remain unverified
-externally; this is not a production-readiness claim. See
+Live Docker/HypoPG validation, live GitHub/GitLab publishing,
+macOS/reusable-workflow/release-workflow execution and PyPI publication remain
+unverified externally; this is not a production-readiness claim. See
 [docs/release/0.5.0-acceptance-report.md](release/0.5.0-acceptance-report.md),
 [docs/release/0.5.0-public-release-checklist.md](release/0.5.0-public-release-checklist.md)
 and [docs/release/0.5.0-release-notes.md](release/0.5.0-release-notes.md).
