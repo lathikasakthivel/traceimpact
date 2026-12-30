@@ -24,6 +24,7 @@ from traceimpact.benchmark.orchestrator import run_benchmark
 from traceimpact.cli.helpers import resolve_queries
 from traceimpact.cli.main import cli
 from traceimpact.config import load_config
+from traceimpact.discovery import mask_dsn
 from traceimpact.impact.drift import detect_schema_drift
 from traceimpact.impact.locks import analyze_lock_risks, probe_ddl_lock_contention
 from traceimpact.impact.verify import verify_fix
@@ -253,8 +254,12 @@ def test_live_introspection_matches_migrations_and_reports_temporary_drift(
     assert in_sync.live_tables == ["orders"]
     assert in_sync.server_version and in_sync.server_version.split(".")[0] in {"13", "14", "15", "16"}
     assert in_sync.metadata["mode"] == "live"
-    # No password is present in the test DSN, so the target URL is unchanged.
-    assert in_sync.live_database == isolated_db
+    # Reports always mask a password in the target URL (password-free DSNs are unchanged).
+    assert in_sync.live_database == mask_dsn(isolated_db)
+    userinfo = isolated_db.split("://", 1)[-1].split("@", 1)[0]
+    if ":" in userinfo:
+        assert in_sync.live_database != isolated_db
+        assert ":***@" in (in_sync.live_database or "")
 
     # Introduce a temporary mismatch on the throw-away database: drop the index.
     conn = _connect(isolated_db)

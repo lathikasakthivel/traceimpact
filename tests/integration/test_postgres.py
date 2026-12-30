@@ -564,6 +564,10 @@ class TestWorkloadIntelligence:
                 pytest.skip(f"pg_stat_statements is not available: {exc}")
             if not adapter.has_extension("pg_stat_statements"):
                 pytest.skip("pg_stat_statements extension is not installed")
+            preload = adapter.execute("SHOW shared_preload_libraries")
+            preload_value = " ".join(str(row[0]) for row in preload if row)
+            if "pg_stat_statements" not in preload_value:
+                pytest.skip("pg_stat_statements is not loaded via shared_preload_libraries")
 
             for _ in range(3):
                 adapter.execute("SELECT count(*) FROM orders WHERE customer_id = 5")
