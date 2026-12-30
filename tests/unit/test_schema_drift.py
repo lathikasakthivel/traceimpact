@@ -6,17 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from planguard.config import Config
-from planguard.errors import BenchmarkError
-from planguard.impact import drift as drift_module
-from planguard.impact.catalog import (
+from traceimpact.config import Config
+from traceimpact.errors import BenchmarkError
+from traceimpact.impact import drift as drift_module
+from traceimpact.impact.catalog import (
     IndexDef,
     SchemaCatalog,
     TableDef,
     build_catalog,
     schema_version,
 )
-from planguard.impact.drift import (
+from traceimpact.impact.drift import (
     catalog_version,
     compare_catalogs,
     detect_schema_drift,
@@ -36,7 +36,7 @@ def _project(tmp_path: Path, *, mode: str = "scratch", extra: str = "") -> tuple
     root = tmp_path / "proj"
     (root / "migrations").mkdir(parents=True)
     (root / "migrations" / "001_initial.sql").write_text(MIGRATION_SQL, encoding="utf-8")
-    config_path = root / "planguard.yml"
+    config_path = root / "traceimpact.yml"
     config_path.write_text(
         "project: drift-test\n"
         "database:\n"
@@ -49,7 +49,7 @@ def _project(tmp_path: Path, *, mode: str = "scratch", extra: str = "") -> tuple
         + extra,
         encoding="utf-8",
     )
-    from planguard.config import load_config
+    from traceimpact.config import load_config
 
     return load_config(str(config_path)), root
 
@@ -305,7 +305,7 @@ def test_detect_schema_drift_live_reports_differences_and_version_failure(tmp_pa
 
 def test_detect_schema_drift_requires_database_url_and_migrations(tmp_path, monkeypatch):
     config, root = _project(tmp_path)
-    monkeypatch.delenv("PLANGUARD_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TRACEIMPACT_DATABASE_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     config.database.url = None
     with pytest.raises(BenchmarkError, match="No database URL configured"):
@@ -387,7 +387,7 @@ def test_detect_schema_drift_replay_uses_isolated_catalog(tmp_path, monkeypatch)
 
 def test_replay_requires_isolation_mode(tmp_path, monkeypatch):
     config, root = _project(tmp_path, mode="none")
-    monkeypatch.delenv("PLANGUARD_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TRACEIMPACT_DATABASE_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     with pytest.raises(BenchmarkError, match="requires database isolation"):
         replay_catalog(config)
@@ -406,7 +406,7 @@ def test_replay_catalog_applies_migrations_in_isolation_and_introspects(tmp_path
             @contextlib.contextmanager
             def ctx():
                 events.append("session")
-                from planguard.benchmark.isolation import IsolationInfo
+                from traceimpact.benchmark.isolation import IsolationInfo
 
                 yield IsolationInfo(mode="scratch", dsn="postgresql://scratch/db", database="scratch")
 

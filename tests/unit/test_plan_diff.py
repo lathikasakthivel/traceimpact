@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from planguard.analysis.plan_diff import (
+from traceimpact.analysis.plan_diff import (
     diff_plans,
     is_improving_scan_change,
     is_worsening_scan_change,

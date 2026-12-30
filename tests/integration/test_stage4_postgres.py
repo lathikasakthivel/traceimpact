@@ -15,21 +15,21 @@ import psycopg2
 import pytest
 from psycopg2 import sql as pg_sql
 
-from planguard.adapters.postgres.adapter import PostgresAdapter
-from planguard.analysis.regression import compare_run
-from planguard.benchmark.isolation import replace_database_in_dsn
-from planguard.benchmark.orchestrator import run_benchmark
-from planguard.cli.helpers import resolve_queries
-from planguard.config import load_config
-from planguard.impact.catalog import build_catalog, migration_sources_from_paths
-from planguard.impact.drift import compare_catalogs
-from planguard.sql.parser import split_sql_statements
-from planguard.storage.ids import baseline_from_metrics
+from traceimpact.adapters.postgres.adapter import PostgresAdapter
+from traceimpact.analysis.regression import compare_run
+from traceimpact.benchmark.isolation import replace_database_in_dsn
+from traceimpact.benchmark.orchestrator import run_benchmark
+from traceimpact.cli.helpers import resolve_queries
+from traceimpact.config import load_config
+from traceimpact.impact.catalog import build_catalog, migration_sources_from_paths
+from traceimpact.impact.drift import compare_catalogs
+from traceimpact.sql.parser import split_sql_statements
+from traceimpact.storage.ids import baseline_from_metrics
 
 pytestmark = pytest.mark.integration
 
 MAINTENANCE_DSN = os.environ.get(
-    "PLANGUARD_TEST_DATABASE_URL", "postgresql://postgres@localhost:5432/postgres"
+    "TRACEIMPACT_TEST_DATABASE_URL", "postgresql://postgres@localhost:5432/postgres"
 )
 _HISTORY = Path(__file__).resolve().parents[1] / "fixtures" / "migrations" / "history"
 
@@ -56,7 +56,7 @@ def pg_dsn() -> str:
 
 @pytest.fixture
 def isolated_db(pg_dsn):
-    name = f"planguard_s4_{uuid.uuid4().hex[:10]}"
+    name = f"traceimpact_s4_{uuid.uuid4().hex[:10]}"
     admin = _connect(pg_dsn)
     admin.autocommit = True
     with admin.cursor() as cur:
@@ -123,7 +123,7 @@ def _write_benchmark_project(root: Path, dsn: str, *, cache_mode: str = "cold") 
         "SELECT id, status, created_at FROM orders WHERE status = :status ORDER BY created_at DESC LIMIT 5;\n",
         encoding="utf-8",
     )
-    config = root / "planguard.yml"
+    config = root / "traceimpact.yml"
     config.write_text(
         "project: stage4-repro\n"
         "database:\n"
@@ -139,7 +139,7 @@ def _write_benchmark_project(root: Path, dsn: str, *, cache_mode: str = "cold") 
         "  profile: quick\n"
         f"  cache_mode: {cache_mode}\n"
         "metadata:\n"
-        f"  path: {(root / '.planguard' / 'planguard.db').as_posix()}\n",
+        f"  path: {(root / '.traceimpact' / 'traceimpact.db').as_posix()}\n",
         encoding="utf-8",
     )
     return config

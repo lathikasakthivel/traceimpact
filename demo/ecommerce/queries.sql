@@ -1,4 +1,4 @@
--- PlanGuard e-commerce demo workload.
+-- TraceImpact e-commerce demo workload.
 -- Directives: -- name:, -- description:, -- params: key=v1,v2, -- tag: key=value
 
 -- name: order_history

@@ -6,12 +6,12 @@ import random
 
 import pytest
 
-from planguard.analysis.regression import compare_query, compare_run
-from planguard.analysis.statistics import latency_stats
-from planguard.config import RegressionConfig, ThresholdsConfig
-from planguard.models.baseline import Baseline
-from planguard.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
-from planguard.storage.ids import baseline_from_metrics
+from traceimpact.analysis.regression import compare_query, compare_run
+from traceimpact.analysis.statistics import latency_stats
+from traceimpact.config import RegressionConfig, ThresholdsConfig
+from traceimpact.models.baseline import Baseline
+from traceimpact.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
+from traceimpact.storage.ids import baseline_from_metrics
 
 
 def make_metrics(

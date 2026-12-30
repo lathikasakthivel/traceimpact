@@ -8,20 +8,20 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from planguard.adapters.base import RelationStats
-from planguard.analysis.statistics import latency_stats
-from planguard.benchmark.isolation import IsolationInfo
-from planguard.cli.main import cli
-from planguard.config import load_config
-from planguard.errors import IsolationError
-from planguard.impact import verify as verify_module
-from planguard.impact.verify import _external_allowed, _resolve_baseline, verify_fix
-from planguard.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
-from planguard.models.impact import FixCandidate, ImpactRecord, LockProbeResult, VerificationResult
-from planguard.models.query import Query
-from planguard.sql.parser import fingerprint_sql
-from planguard.storage.ids import baseline_from_metrics
-from planguard.storage.sqlite_store import SQLiteStore
+from traceimpact.adapters.base import RelationStats
+from traceimpact.analysis.statistics import latency_stats
+from traceimpact.benchmark.isolation import IsolationInfo
+from traceimpact.cli.main import cli
+from traceimpact.config import load_config
+from traceimpact.errors import IsolationError
+from traceimpact.impact import verify as verify_module
+from traceimpact.impact.verify import _external_allowed, _resolve_baseline, verify_fix
+from traceimpact.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
+from traceimpact.models.impact import FixCandidate, ImpactRecord, LockProbeResult, VerificationResult
+from traceimpact.models.query import Query
+from traceimpact.sql.parser import fingerprint_sql
+from traceimpact.storage.ids import baseline_from_metrics
+from traceimpact.storage.sqlite_store import SQLiteStore
 
 FIX_INDEX = "CREATE INDEX idx_orders_status_created_at ON orders (status, created_at);"
 
@@ -137,7 +137,7 @@ def _write_config(root: Path, *, mode: str = "scratch", thresholds: str = "") ->
         "  url: postgresql://postgres@localhost:5432/verify_db\n"
         "  adapter: postgres\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         "  queries:\n"
         "    - queries.sql\n"
@@ -150,7 +150,7 @@ def _write_config(root: Path, *, mode: str = "scratch", thresholds: str = "") ->
         "  baseline: main\n"
         + thresholds
     )
-    path = root / "planguard.yml"
+    path = root / "traceimpact.yml"
     path.write_text(text, encoding="utf-8")
     return path
 
@@ -193,7 +193,7 @@ def _setup(tmp_path, monkeypatch, behaviors, *, mode: str = "scratch", with_base
         _query("q1", "SELECT * FROM orders WHERE status = 'paid'"),
         _query("q2", "SELECT * FROM orders WHERE customer_id = 1"),
     ]
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     if with_baseline:
         _save_baseline(store, queries, behaviors)
     state = _State(behaviors)
@@ -597,7 +597,7 @@ def test_verify_input_validation_and_fix_file(tmp_path, monkeypatch):
     }
     config, queries, store, _ = _setup(tmp_path, monkeypatch, behaviors)
     try:
-        from planguard.errors import BenchmarkError
+        from traceimpact.errors import BenchmarkError
 
         with pytest.raises(BenchmarkError, match="No fix SQL provided"):
             verify_fix(config, queries, store=store, persist=False)
@@ -653,7 +653,7 @@ def test_cli_verify_exit_codes_and_json_output(tmp_path, monkeypatch):
             fix_sql="ANALYZE orders;",
         )
 
-    monkeypatch.setattr("planguard.cli.commands.verify.verify_fix", fake_verify_fix)
+    monkeypatch.setattr("traceimpact.cli.commands.verify.verify_fix", fake_verify_fix)
     runner = CliRunner()
 
     out_file = tmp_path / "verify.json"
@@ -679,7 +679,7 @@ def test_cli_verify_exit_codes_and_json_output(tmp_path, monkeypatch):
     # partially_resolved / not_resolved / worse raise exit code 10.
     for verdict in ("partially_resolved", "not_resolved", "worse"):
         monkeypatch.setattr(
-            "planguard.cli.commands.verify.verify_fix",
+            "traceimpact.cli.commands.verify.verify_fix",
             lambda config, queries, _v=verdict, **kwargs: VerificationResult(
                 id="v", project="verify-test", verdict=_v, resolved=False, summary="s", fix_sql="ANALYZE orders;"
             ),
@@ -693,7 +693,7 @@ def test_cli_verify_exit_codes_and_json_output(tmp_path, monkeypatch):
 
     # inconclusive still exits 0 but can be inspected.
     monkeypatch.setattr(
-        "planguard.cli.commands.verify.verify_fix",
+        "traceimpact.cli.commands.verify.verify_fix",
         lambda config, queries, **kwargs: VerificationResult(
             id="v", project="verify-test", verdict="inconclusive", summary="s", fix_sql="ANALYZE orders;"
         ),
@@ -800,7 +800,7 @@ def test_verify_refuses_incompatible_composition_and_missing_member(tmp_path, mo
     config, queries, store, state = _setup(tmp_path, monkeypatch, behaviors)
     try:
         _seed_composed_impact(store, conflicting=True)
-        from planguard.errors import BenchmarkError
+        from traceimpact.errors import BenchmarkError
 
         with pytest.raises(BenchmarkError, match="cannot be composed"):
             verify_fix(
@@ -940,7 +940,7 @@ def test_verify_measured_lock_probe_and_rendering(tmp_path, monkeypatch):
 
         from rich.console import Console
 
-        from planguard.cli.commands import verify as verify_cli
+        from traceimpact.cli.commands import verify as verify_cli
 
         buffer = io.StringIO()
         monkeypatch.setattr(

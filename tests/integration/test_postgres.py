@@ -1,7 +1,7 @@
 """Integration tests against a live PostgreSQL server.
 
 These tests are skipped automatically when PostgreSQL is not reachable at
-``PLANGUARD_TEST_DATABASE_URL`` (default: ``postgresql://postgres@localhost:5432/postgres``).
+``TRACEIMPACT_TEST_DATABASE_URL`` (default: ``postgresql://postgres@localhost:5432/postgres``).
 The role must be allowed to create databases: every mutating test creates its
 own throw-away database and drops it afterwards, so the configured database is
 never modified.
@@ -23,30 +23,32 @@ import pytest
 from click.testing import CliRunner
 from psycopg2 import sql as pg_sql
 
-from planguard.adapters.postgres.adapter import PostgresAdapter
-from planguard.analysis.index_advisor import recommend_indexes
-from planguard.analysis.regression import compare_run
-from planguard.benchmark.index_test import test_index as run_index_test
-from planguard.benchmark.isolation import (
+from traceimpact.adapters.postgres.adapter import PostgresAdapter
+from traceimpact.analysis.index_advisor import recommend_indexes
+from traceimpact.analysis.regression import compare_run
+from traceimpact.benchmark.index_test import test_index as run_index_test
+from traceimpact.benchmark.isolation import (
     create_isolation,
     database_name_from_dsn,
     replace_database_in_dsn,
 )
-from planguard.benchmark.orchestrator import run_benchmark
-from planguard.benchmark.workload import profile_workload, replay_workload, replayable_entries
-from planguard.cli.helpers import resolve_queries
-from planguard.cli.main import cli
-from planguard.config import Config, load_config
-from planguard.models.index import IndexRecommendation
-from planguard.reporting.renderers import write_report
-from planguard.storage.ids import baseline_from_metrics
-from planguard.storage.sqlite_store import SQLiteStore
-from planguard.cli.helpers import build_report
+from traceimpact.benchmark.orchestrator import run_benchmark
+from traceimpact.benchmark.workload import profile_workload, replay_workload, replayable_entries
+from traceimpact.cli.helpers import resolve_queries
+from traceimpact.cli.main import cli
+from traceimpact.config import Config, load_config
+from traceimpact.models.index import IndexRecommendation
+from traceimpact.reporting.renderers import write_report
+from traceimpact.storage.ids import baseline_from_metrics
+from traceimpact.storage.sqlite_store import SQLiteStore
+from traceimpact.cli.helpers import build_report
 
 pytestmark = pytest.mark.integration
 
-MAINTENANCE_DSN = os.environ.get(
-    "PLANGUARD_TEST_DATABASE_URL", "postgresql://postgres@localhost:5432/postgres"
+MAINTENANCE_DSN = (
+    os.environ.get("TRACEIMPACT_TEST_DATABASE_URL")
+    or os.environ.get("PLANGUARD_TEST_DATABASE_URL")
+    or "postgresql://postgres@localhost:5432/postgres"
 )
 
 SCHEMA_SQL = """
@@ -143,7 +145,7 @@ def pg_dsn() -> str:
 @pytest.fixture
 def isolated_db(pg_dsn):
     """Create an empty throw-away database and drop it after the test."""
-    name = f"planguard_it_{uuid.uuid4().hex[:10]}"
+    name = f"traceimpact_it_{uuid.uuid4().hex[:10]}"
     admin = _connect(pg_dsn)
     admin.autocommit = True
     with admin.cursor() as cur:
@@ -178,12 +180,12 @@ def seeded_dsn(isolated_db):
 
 
 def _write_project(tmp_path: Path, dsn: str, *, iterations: int = 6, warmup: int = 2) -> Path:
-    """Create a small PlanGuard project on disk and return its config path."""
+    """Create a small TraceImpact project on disk and return its config path."""
     (tmp_path / "migrations").mkdir(exist_ok=True)
     (tmp_path / "migrations" / "001_schema.sql").write_text(SCHEMA_SQL, encoding="utf-8")
     (tmp_path / "seed.sql").write_text(SEED_SQL, encoding="utf-8")
     (tmp_path / "queries.sql").write_text(QUERIES_SQL, encoding="utf-8")
-    config_path = tmp_path / "planguard.yml"
+    config_path = tmp_path / "traceimpact.yml"
     config_path.write_text(
         "project: integration-test\n"
         "database:\n"
@@ -192,7 +194,7 @@ def _write_project(tmp_path: Path, dsn: str, *, iterations: int = 6, warmup: int
         "  statement_timeout_ms: 30000\n"
         "metadata:\n"
         "  store: sqlite\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         f"  iterations: {iterations}\n"
         f"  warmup: {warmup}\n"
@@ -217,9 +219,9 @@ def _write_project(tmp_path: Path, dsn: str, *, iterations: int = 6, warmup: int
         "ci:\n"
         "  baseline: main\n"
         "  fail_on: warning\n"
-        "  report: reports/planguard-report.html\n"
-        "  json_report: reports/planguard-report.json\n"
-        "  markdown_report: reports/planguard-report.md\n",
+        "  report: reports/traceimpact-report.html\n"
+        "  json_report: reports/traceimpact-report.json\n"
+        "  markdown_report: reports/traceimpact-report.md\n",
         encoding="utf-8",
     )
     return config_path
@@ -350,7 +352,7 @@ class TestBenchmarkEndToEnd:
         assert run.queries[2].rows_returned == 1  # count(*) returns one row
 
         # Baseline save → resolve → compare against itself is clean.
-        store = SQLiteStore(tmp_path / ".planguard" / "planguard.db")
+        store = SQLiteStore(tmp_path / ".traceimpact" / "traceimpact.db")
         try:
             store.save_run(run)
             for metrics in run.queries:
@@ -400,9 +402,9 @@ class TestBenchmarkEndToEnd:
             ],
         )
         assert gate.exit_code == 0, gate.output
-        assert (tmp_path / "reports" / "planguard-report.html").is_file()
-        assert (tmp_path / "reports" / "planguard-report.json").is_file()
-        assert (tmp_path / "reports" / "planguard-report.md").is_file()
+        assert (tmp_path / "reports" / "traceimpact-report.html").is_file()
+        assert (tmp_path / "reports" / "traceimpact-report.json").is_file()
+        assert (tmp_path / "reports" / "traceimpact-report.md").is_file()
 
         listed = runner.invoke(
             cli, ["baseline", "list", "--config", str(config_path), "--label", "main", "--json"]
@@ -455,7 +457,7 @@ class TestIndexIntelligence:
         assert recommendation.storage_estimate_mb is not None
 
     def test_index_advisor_recommends_and_respects_existing_index(self, seeded_dsn):
-        from planguard.sql.query_files import parse_query_text
+        from traceimpact.sql.query_files import parse_query_text
 
         query = parse_query_text(
             "-- name: recent_customer_orders\n"

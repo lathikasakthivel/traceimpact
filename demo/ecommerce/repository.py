@@ -1,8 +1,8 @@
-"""Data-access layer for the PlanGuard e-commerce demo.
+"""Data-access layer for the TraceImpact e-commerce demo.
 
 Contains both raw SQL and SQLAlchemy ORM query patterns. The SQL strings and
-builder chains are tagged with ``planguard:qid=<id>`` comments matching
-``queries.sql`` so ``planguard code extract`` / ``planguard code map`` can
+builder chains are tagged with ``traceimpact:qid=<id>`` comments matching
+``queries.sql`` so ``traceimpact code extract`` / ``traceimpact code map`` can
 attribute benchmark queries to these functions.
 
 Deliberately includes:
@@ -11,7 +11,7 @@ Deliberately includes:
   * a leading-wildcard product search;
   * parameterized queries whose plans depend on customer/status values.
 
-SQLAlchemy is optional at runtime; PlanGuard's static extraction reads this
+SQLAlchemy is optional at runtime; TraceImpact's static extraction reads this
 file without importing it. The raw SQL repository only needs ``psycopg2``.
 """
 
@@ -33,9 +33,9 @@ class RawRepository:
     def __init__(self, dsn: Optional[str] = None) -> None:
         if psycopg2 is None:
             raise RuntimeError("psycopg2 is required to execute the raw repository")
-        self.dsn = dsn or os.environ.get("PLANGUARD_DATABASE_URL") or os.environ.get("DATABASE_URL")
+        self.dsn = dsn or os.environ.get("TRACEIMPACT_DATABASE_URL") or os.environ.get("DATABASE_URL")
         if not self.dsn:
-            raise ValueError("Pass a PostgreSQL DSN or set PLANGUARD_DATABASE_URL")
+            raise ValueError("Pass a PostgreSQL DSN or set TRACEIMPACT_DATABASE_URL")
         self.conn = psycopg2.connect(self.dsn)
 
     def close(self) -> None:
@@ -51,7 +51,7 @@ class RawRepository:
     def order_history(self, customer_id: int) -> list[dict[str, Any]]:
         return self._fetch(
             """
-            /* planguard:qid=order_history */
+            /* traceimpact:qid=order_history */
             SELECT o.id, o.status, o.total, o.placed_at
             FROM orders o
             WHERE o.customer_id = %(customer_id)s
@@ -64,7 +64,7 @@ class RawRepository:
     def recent_orders_by_status(self, status: str) -> list[dict[str, Any]]:
         return self._fetch(
             """
-            /* planguard:qid=recent_orders_by_status */
+            /* traceimpact:qid=recent_orders_by_status */
             SELECT o.id, o.customer_id, o.total, o.placed_at
             FROM orders o
             WHERE o.status = %(status)s
@@ -78,7 +78,7 @@ class RawRepository:
     def order_detail(self, order_id: int) -> list[dict[str, Any]]:
         return self._fetch(
             """
-            /* planguard:qid=order_detail */
+            /* traceimpact:qid=order_detail */
             SELECT o.id AS order_id, p.name AS product_name, oi.quantity, oi.unit_price
             FROM orders o
             JOIN order_items oi ON oi.order_id = o.id
@@ -91,7 +91,7 @@ class RawRepository:
     def payment_reconciliation(self) -> list[dict[str, Any]]:
         return self._fetch(
             """
-            /* planguard:qid=payment_reconciliation */
+            /* traceimpact:qid=payment_reconciliation */
             SELECT o.id AS order_id, o.total, p.amount, p.provider, p.paid_at
             FROM orders o
             JOIN payments p ON p.order_id = o.id
@@ -104,7 +104,7 @@ class RawRepository:
     def product_search(self) -> list[dict[str, Any]]:
         return self._fetch(
             """
-            /* planguard:qid=product_search */
+            /* traceimpact:qid=product_search */
             SELECT p.id, p.name, p.price
             FROM products p
             WHERE p.name ILIKE '%widget%'
@@ -116,7 +116,7 @@ class RawRepository:
     def low_stock(self, warehouse: str) -> list[dict[str, Any]]:
         return self._fetch(
             """
-            /* planguard:qid=low_stock */
+            /* traceimpact:qid=low_stock */
             SELECT i.product_id, p.name, i.quantity_on_hand, i.reorder_level
             FROM inventory i
             JOIN products p ON p.id = i.product_id
@@ -131,7 +131,7 @@ class RawRepository:
     def recent_orders_paginated(self) -> list[dict[str, Any]]:
         return self._fetch(
             """
-            /* planguard:qid=recent_orders_paginated */
+            /* traceimpact:qid=recent_orders_paginated */
             SELECT o.id, o.customer_id, o.total, o.placed_at
             FROM orders o
             ORDER BY o.placed_at DESC
@@ -143,7 +143,7 @@ class RawRepository:
 class ORMRepository:
     """SQLAlchemy query-builder equivalents plus a deliberate N+1 example.
 
-    Requires ``pip install sqlalchemy`` to execute; PlanGuard statically
+    Requires ``pip install sqlalchemy`` to execute; TraceImpact statically
     extracts the representative SQL even when SQLAlchemy is not installed.
     """
 
@@ -155,7 +155,7 @@ class ORMRepository:
 
         from models import Order
 
-        stmt = (  # planguard:qid=order_history
+        stmt = (  # traceimpact:qid=order_history
             select(Order)
             .where(Order.customer_id == customer_id)
             .order_by(Order.placed_at.desc())
@@ -168,7 +168,7 @@ class ORMRepository:
 
         from models import Order
 
-        stmt = (  # planguard:qid=recent_orders_by_status
+        stmt = (  # traceimpact:qid=recent_orders_by_status
             select(Order.id, Order.status, Order.total)
             .where(Order.status == status)
             .order_by(Order.placed_at.desc())
@@ -181,7 +181,7 @@ class ORMRepository:
 
         from models import Order, OrderItem, Product
 
-        stmt = (  # planguard:qid=order_detail
+        stmt = (  # traceimpact:qid=order_detail
             select(Order.id, Product.name, OrderItem.quantity, OrderItem.unit_price)
             .join(OrderItem, OrderItem.order_id == Order.id)
             .join(Product, Product.id == OrderItem.product_id)
@@ -195,7 +195,7 @@ class ORMRepository:
         from models import Product
 
         return self.session.scalars(
-            # planguard:qid=product_search
+            # traceimpact:qid=product_search
             select(Product)
             .where(Product.name.like("%widget%"))
             .order_by(Product.price.desc())
@@ -205,7 +205,7 @@ class ORMRepository:
     def customer_orders_n_plus_one(self, customer_id: int):
         """Deliberate N+1: fetch orders, then query items and payments per order.
 
-        PlanGuard extracts the outer and inner builder queries statically for
+        TraceImpact extracts the outer and inner builder queries statically for
         source attribution and ORM extraction. ``scripts/runtime_demo.py``
         observes this method at runtime through the opt-in SQLAlchemy
         instrumentation and quantifies repeated executions; compare it with
@@ -216,7 +216,7 @@ class ORMRepository:
         from models import Order, OrderItem, Payment
 
         orders = self.session.scalars(
-            # planguard:qid=customer_orders_outer
+            # traceimpact:qid=customer_orders_outer
             select(Order)
             .where(Order.customer_id == customer_id)
             .order_by(Order.placed_at.desc())
@@ -224,11 +224,11 @@ class ORMRepository:
         ).all()
         for order in orders:
             items = self.session.scalars(
-                # planguard:qid=order_items_inner
+                # traceimpact:qid=order_items_inner
                 select(OrderItem).where(OrderItem.order_id == order.id)
             ).all()
             payments = self.session.scalars(
-                # planguard:qid=payments_inner
+                # traceimpact:qid=payments_inner
                 select(Payment).where(Payment.order_id == order.id)
             ).all()
             order._items_preview = items

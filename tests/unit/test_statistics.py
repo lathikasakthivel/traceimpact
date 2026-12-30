@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from planguard.analysis.statistics import (
+from traceimpact.analysis.statistics import (
     bootstrap_ci,
     cohens_d,
     latency_stats,

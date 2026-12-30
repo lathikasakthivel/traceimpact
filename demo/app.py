@@ -1,13 +1,13 @@
-"""PlanGuard demo e-commerce application.
+"""TraceImpact demo e-commerce application.
 
 A small repository layer that issues the same queries as ``queries.sql``. Each
-SQL statement carries a ``/* planguard:qid=<id> */`` tag so PlanGuard's
+SQL statement carries a ``/* traceimpact:qid=<id> */`` tag so TraceImpact's
 code-to-query attribution can link benchmark queries to this file (and to the
 lines that changed in a pull request).
 
 Run it directly to execute every query:
 
-    python app.py --db postgresql://postgres@localhost:5432/planguard_demo
+    python app.py --db postgresql://postgres@localhost:5432/traceimpact_demo
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ class DemoRepository:
         """Recent orders for one customer."""
         return self._fetch(
             """
-            /* planguard:qid=order_history */
+            /* traceimpact:qid=order_history */
             SELECT o.id, o.status, o.total, o.created_at
             FROM orders o
             WHERE o.customer_id = %(customer_id)s
@@ -56,7 +56,7 @@ class DemoRepository:
         """Orders in a status created in the last 30 days."""
         return self._fetch(
             """
-            /* planguard:qid=orders_by_status */
+            /* traceimpact:qid=orders_by_status */
             SELECT o.id, o.customer_id, o.total, o.created_at
             FROM orders o
             WHERE o.status = %(status)s
@@ -71,7 +71,7 @@ class DemoRepository:
         """Search products by name (leading wildcard)."""
         return self._fetch(
             """
-            /* planguard:qid=product_search */
+            /* traceimpact:qid=product_search */
             SELECT p.id, p.name, p.price
             FROM products p
             WHERE p.name ILIKE '%widget%'
@@ -84,7 +84,7 @@ class DemoRepository:
         """Orders with line items and product names."""
         return self._fetch(
             """
-            /* planguard:qid=customer_order_summary */
+            /* traceimpact:qid=customer_order_summary */
             SELECT o.id AS order_id, p.name AS product_name, oi.quantity, oi.unit_price
             FROM orders o
             JOIN order_items oi ON oi.order_id = o.id
@@ -99,7 +99,7 @@ class DemoRepository:
         """Revenue by product category."""
         return self._fetch(
             """
-            /* planguard:qid=top_products */
+            /* traceimpact:qid=top_products */
             SELECT p.category, SUM(oi.quantity * oi.unit_price) AS revenue
             FROM order_items oi
             JOIN products p ON p.id = oi.product_id
@@ -112,7 +112,7 @@ class DemoRepository:
         """Deep OFFSET pagination."""
         return self._fetch(
             """
-            /* planguard:qid=recent_orders_paginated */
+            /* traceimpact:qid=recent_orders_paginated */
             SELECT o.id, o.customer_id, o.total, o.created_at
             FROM orders o
             ORDER BY o.created_at DESC
@@ -122,10 +122,10 @@ class DemoRepository:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the PlanGuard demo application")
+    parser = argparse.ArgumentParser(description="Run the TraceImpact demo application")
     parser.add_argument(
         "--db",
-        default=os.environ.get("PLANGUARD_DATABASE_URL") or "postgresql://postgres@localhost:5432/planguard_demo",
+        default=os.environ.get("TRACEIMPACT_DATABASE_URL") or "postgresql://postgres@localhost:5432/traceimpact_demo",
     )
     args = parser.parse_args()
     repo = DemoRepository(args.db)

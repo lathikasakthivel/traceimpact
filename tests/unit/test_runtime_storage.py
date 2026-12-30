@@ -6,11 +6,11 @@ import sqlite3
 
 import pytest
 
-from planguard.errors import StorageError
-from planguard.models.runtime import RuntimeAnalysis, RuntimeCapture
-from planguard.runtime.analyzer import analyze_capture
-from planguard.runtime.recorder import RuntimeRecorder
-from planguard.storage.sqlite_store import SQLiteStore, open_store
+from traceimpact.errors import StorageError
+from traceimpact.models.runtime import RuntimeAnalysis, RuntimeCapture
+from traceimpact.runtime.analyzer import analyze_capture
+from traceimpact.runtime.recorder import RuntimeRecorder
+from traceimpact.storage.sqlite_store import SQLiteStore, open_store
 
 
 def _capture(*, endpoint: str = "/api/orders/{id}", requests: int = 1) -> tuple[RuntimeCapture, RuntimeAnalysis]:
@@ -34,7 +34,7 @@ def _capture(*, endpoint: str = "/api/orders/{id}", requests: int = 1) -> tuple[
 
 
 def test_runtime_capture_and_analysis_roundtrip_does_not_change_existing_stats(tmp_path):
-    store = open_store(tmp_path / "planguard.db")
+    store = open_store(tmp_path / "traceimpact.db")
     try:
         assert store.runtime_stats() == {"runtime_captures": 0}
         capture, analysis = _capture()
@@ -71,7 +71,7 @@ def test_runtime_capture_and_analysis_roundtrip_does_not_change_existing_stats(t
 
 
 def test_missing_captures_and_analysis_return_none(tmp_path):
-    store = open_store(tmp_path / "planguard.db")
+    store = open_store(tmp_path / "traceimpact.db")
     try:
         assert store.get_runtime_capture("missing") is None
         assert store.get_runtime_capture_by_label("missing") is None
@@ -82,7 +82,7 @@ def test_missing_captures_and_analysis_return_none(tmp_path):
 
 
 def test_resaving_same_capture_id_preserves_created_at_label_and_analysis(tmp_path):
-    store = open_store(tmp_path / "planguard.db")
+    store = open_store(tmp_path / "traceimpact.db")
     try:
         capture, analysis = _capture()
         store.save_runtime_capture(capture, label="before", analysis=analysis)
@@ -114,7 +114,7 @@ def test_resaving_same_capture_id_preserves_created_at_label_and_analysis(tmp_pa
 
 
 def test_list_filters_limits_and_label_resolves_latest_capture(tmp_path):
-    store = open_store(tmp_path / "planguard.db")
+    store = open_store(tmp_path / "traceimpact.db")
     try:
         first, _ = _capture(endpoint="/api/first")
         second, _ = _capture(endpoint="/api/second", requests=2)
@@ -145,7 +145,7 @@ def test_list_filters_limits_and_label_resolves_latest_capture(tmp_path):
 
 
 def test_delete_runtime_capture_and_analysis(tmp_path):
-    store = open_store(tmp_path / "planguard.db")
+    store = open_store(tmp_path / "traceimpact.db")
     try:
         capture, analysis = _capture()
         store.save_runtime_capture(capture, label="temp", analysis=analysis)
@@ -160,7 +160,7 @@ def test_delete_runtime_capture_and_analysis(tmp_path):
 
 
 def test_save_runtime_capture_requires_an_id(tmp_path):
-    store = open_store(tmp_path / "planguard.db")
+    store = open_store(tmp_path / "traceimpact.db")
     try:
         with pytest.raises(StorageError, match="no id"):
             store.save_runtime_capture(RuntimeCapture())
@@ -170,7 +170,7 @@ def test_save_runtime_capture_requires_an_id(tmp_path):
 
 
 def test_corrupted_stored_capture_or_analysis_is_reported_as_storage_error(tmp_path):
-    db_path = tmp_path / "planguard.db"
+    db_path = tmp_path / "traceimpact.db"
     store = open_store(db_path)
     try:
         capture, analysis = _capture()

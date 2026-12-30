@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from planguard.adapters.base import RelationStats
-from planguard.analysis.diagnostics import analyze_plan, analyze_sql, pattern_to_finding
-from planguard.config import ThresholdsConfig
-from planguard.models.query import SqlPattern
+from traceimpact.adapters.base import RelationStats
+from traceimpact.analysis.diagnostics import analyze_plan, analyze_sql, pattern_to_finding
+from traceimpact.config import ThresholdsConfig
+from traceimpact.models.query import SqlPattern
 
 
 def codes(findings) -> list[str]:
@@ -66,7 +66,7 @@ def test_nested_loop_with_repeated_inner_seq_scan_is_critical(plan_factory):
 
 
 def test_nested_loop_many_iterations_threshold():
-    from planguard.models.plan import PlanIR, PlanNode
+    from traceimpact.models.plan import PlanIR, PlanNode
 
     plan = PlanIR(
         root=PlanNode(
@@ -106,7 +106,7 @@ def test_parallel_plan_has_no_findings(plan_factory):
 
 
 def test_high_buffer_reads_on_non_seq_scan_node():
-    from planguard.models.plan import PlanIR, PlanNode
+    from traceimpact.models.plan import PlanIR, PlanNode
 
     plan = PlanIR(
         root=PlanNode(
@@ -128,7 +128,7 @@ def test_high_buffer_reads_on_non_seq_scan_node():
 
 
 def test_index_scan_with_many_filtered_rows():
-    from planguard.models.plan import PlanIR, PlanNode
+    from traceimpact.models.plan import PlanIR, PlanNode
 
     plan = PlanIR(
         root=PlanNode(
@@ -151,7 +151,7 @@ def test_index_scan_with_many_filtered_rows():
 
 
 def test_hash_spill_detected():
-    from planguard.models.plan import PlanIR, PlanNode
+    from traceimpact.models.plan import PlanIR, PlanNode
 
     plan = PlanIR(
         root=PlanNode(

@@ -8,9 +8,9 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from planguard.cli.main import cli
-from planguard.config import load_config, parse_dotenv_text
-from planguard.discovery import (
+from traceimpact.cli.main import cli
+from traceimpact.config import load_config, parse_dotenv_text
+from traceimpact.discovery import (
     discover_project,
     generate_config_yaml,
     mask_dsn,
@@ -20,7 +20,7 @@ from planguard.discovery import (
 
 
 def _clear_db_env(monkeypatch):
-    for name in ("PLANGUARD_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL", "PLANGUARD_TEST_DATABASE_URL"):
+    for name in ("TRACEIMPACT_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL", "TRACEIMPACT_TEST_DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -128,7 +128,7 @@ def test_discovery_prefers_env_dotenv_and_config_urls(tmp_path, monkeypatch):
         "DATABASE_URL=postgresql://dotenv_user:dotenv_pw@localhost:5432/dotenv_db\n",
         encoding="utf-8",
     )
-    (root / "planguard.yml").write_text(
+    (root / "traceimpact.yml").write_text(
         "project: p\ndatabase:\n  url: ${SHOP_DB:-postgresql://cfg:cfg_pw@localhost:5432/cfg_db}\n",
         encoding="utf-8",
     )
@@ -139,25 +139,25 @@ def test_discovery_prefers_env_dotenv_and_config_urls(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 
-    monkeypatch.setenv("PLANGUARD_DATABASE_URL", "postgresql://env:env_pw@localhost:5432/env_db")
+    monkeypatch.setenv("TRACEIMPACT_DATABASE_URL", "postgresql://env:env_pw@localhost:5432/env_db")
     result = discover_project(root)
     sources = [c.source for c in result.database_candidates]
-    assert sources[0] == "environment:PLANGUARD_DATABASE_URL"
+    assert sources[0] == "environment:TRACEIMPACT_DATABASE_URL"
     assert "dotenv:.env:DATABASE_URL" in sources
-    assert "config:planguard.yml" in sources
+    assert "config:traceimpact.yml" in sources
     assert "docker-compose" in sources
-    assert result.database_candidates[0].config_value == "${PLANGUARD_DATABASE_URL}"
+    assert result.database_candidates[0].config_value == "${TRACEIMPACT_DATABASE_URL}"
     # env wins, then existing config, then .env, then compose
     by_source = {c.source: c for c in result.database_candidates}
-    assert by_source["config:planguard.yml"].url == "postgresql://cfg:cfg_pw@localhost:5432/cfg_db"
-    assert by_source["config:planguard.yml"].config_value.startswith("${SHOP_DB:-")
+    assert by_source["config:traceimpact.yml"].url == "postgresql://cfg:cfg_pw@localhost:5432/cfg_db"
+    assert by_source["config:traceimpact.yml"].config_value.startswith("${SHOP_DB:-")
     assert by_source["dotenv:.env:DATABASE_URL"].url.endswith("/dotenv_db")
     compose = by_source["docker-compose"]
     assert compose.url == "postgresql://compose_user:compose_pw@localhost:5544/compose_db"
 
     # ignore_config_url is used by `init --force` so stale config URLs are not re-imported.
     refreshed = discover_project(root, ignore_config_url=True)
-    assert "config:planguard.yml" not in {c.source for c in refreshed.database_candidates}
+    assert "config:traceimpact.yml" not in {c.source for c in refreshed.database_candidates}
 
 
 def test_discovery_parses_django_settings_and_ignores_placeholders(tmp_path, monkeypatch):
@@ -199,7 +199,7 @@ def test_discovery_without_assets_recommends_next_steps(tmp_path, monkeypatch):
     assert result.migration_dir is None
     assert result.database_candidates == []
     joined = " ".join(result.recommendations)
-    assert "planguard init" in joined
+    assert "traceimpact init" in joined
     assert "No query files found" in joined
     assert "No PostgreSQL URL found" in joined
 
@@ -227,7 +227,7 @@ def test_generate_config_yaml_roundtrips_through_load_config(tmp_path, monkeypat
     assert "alembic" not in yaml_text  # comments are not emitted for URL sources
     assert "postgresql://shop:secret@db.internal:5433/shopdb" in yaml_text
 
-    config_path = root / "planguard.yml"
+    config_path = root / "traceimpact.yml"
     config_path.write_text(yaml_text, encoding="utf-8")
     config = load_config(str(config_path))
     assert config.project == "shop-service"
@@ -249,8 +249,8 @@ def test_generate_config_yaml_quotes_special_scalars(tmp_path, monkeypatch):
         project="my project: with # chars",
         database_url="postgresql://user:p@ss word@localhost:5432/db",
     )
-    (root / "planguard.yml").write_text(yaml_text, encoding="utf-8")
-    config = load_config(str(root / "planguard.yml"))
+    (root / "traceimpact.yml").write_text(yaml_text, encoding="utf-8")
+    config = load_config(str(root / "traceimpact.yml"))
     assert config.project == "my project: with # chars"
     assert config.database_url() == "postgresql://user:p@ss word@localhost:5432/db"
 
@@ -264,13 +264,13 @@ def test_write_discovered_queries_exports_runnable_file(tmp_path, monkeypatch):
 
     assert written == target
     text = target.read_text(encoding="utf-8")
-    assert "Auto-discovered by PlanGuard" in text
+    assert "Auto-discovered by TraceImpact" in text
     assert "-- name:" in text
     assert "-- description: discovered in app/repository.py" in text
     assert "-- params-json:" in text
-    assert "/* planguard:qid=" in text
-    # The generated file is parseable by PlanGuard and keeps both queries.
-    from planguard.sql.query_files import load_query_file
+    assert "/* traceimpact:qid=" in text
+    # The generated file is parseable by TraceImpact and keeps both queries.
+    from traceimpact.sql.query_files import load_query_file
 
     queries = load_query_file(target)
     assert len(queries) == 2
@@ -377,7 +377,7 @@ def test_cli_init_uses_discovery_and_extracts_embedded_sql(tmp_path, monkeypatch
 
     result = runner.invoke(cli, ["init", "--dir", str(root), "--extract-queries"])
     assert result.exit_code == 0, result.output
-    config_path = root / "planguard.yml"
+    config_path = root / "traceimpact.yml"
     assert config_path.is_file()
     discovered = root / "queries" / "discovered.sql"
     assert discovered.is_file()
@@ -387,7 +387,7 @@ def test_cli_init_uses_discovery_and_extracts_embedded_sql(tmp_path, monkeypatch
     assert config.benchmarks.migrations_dir == "migrations"
     assert config.benchmarks.seed_script == "seed.py"
     assert config.database_url() == "postgresql://shop:secret@db.internal:5433/shopdb"
-    assert (root / ".planguard").is_dir()
+    assert (root / ".traceimpact").is_dir()
 
     # `--extract-queries` created the query file, so a later `init --force`
     # without `--example` keeps it and rewrites the config from discovery.

@@ -3,13 +3,13 @@
 
 This is only for interactive demo steps that need a real database (running the
 repository, inspecting plans, or showing live-vs-migration schema drift).
-PlanGuard's benchmark/check/gate/verify commands use their own isolated
+TraceImpact's benchmark/check/gate/verify commands use their own isolated
 ``scratch`` databases and do not need this script.
 
 Safety rules:
   * the maintenance DSN is only used to CREATE DATABASE (never dropped unless
     ``--recreate`` is passed);
-  * the target database name must start with ``planguard_`` so it cannot point
+  * the target database name must start with ``traceimpact_`` so it cannot point
     at a normal application database by accident;
   * migrations are applied only to that dedicated demo database.
 """
@@ -43,15 +43,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--maintenance-db",
-        default=os.environ.get("PLANGUARD_DATABASE_URL")
+        default=os.environ.get("TRACEIMPACT_DATABASE_URL")
         or os.environ.get("DATABASE_URL")
         or "postgresql://postgres:postgres@localhost:5432/postgres",
         help="DSN of a maintenance database on the server (role needs CREATEDB)",
     )
     parser.add_argument(
         "--database",
-        default="planguard_ecommerce_demo",
-        help="Dedicated demo database name (must start with planguard_)",
+        default="traceimpact_ecommerce_demo",
+        help="Dedicated demo database name (must start with traceimpact_)",
     )
     parser.add_argument("--recreate", action="store_true", help="Drop and recreate the demo database first")
     parser.add_argument(
@@ -62,13 +62,13 @@ def main() -> None:
     parser.add_argument(
         "--orders",
         type=int,
-        default=int(os.environ.get("PLANGUARD_DATASET_SIZE", "4000")),
+        default=int(os.environ.get("TRACEIMPACT_DATASET_SIZE", "4000")),
         help="Number of orders to seed",
     )
     args = parser.parse_args()
 
-    if not args.database.startswith("planguard_"):
-        raise SystemExit("Refusing: --database must start with 'planguard_' (use a dedicated demo database).")
+    if not args.database.startswith("traceimpact_"):
+        raise SystemExit("Refusing: --database must start with 'traceimpact_' (use a dedicated demo database).")
 
     admin = psycopg2.connect(args.maintenance_db)
     admin.autocommit = True
@@ -104,8 +104,8 @@ def main() -> None:
         conn.close()
 
     env = os.environ.copy()
-    env["PLANGUARD_DATABASE_URL"] = demo_dsn
-    env["PLANGUARD_DATASET_SIZE"] = str(max(200, args.orders))
+    env["TRACEIMPACT_DATABASE_URL"] = demo_dsn
+    env["TRACEIMPACT_DATASET_SIZE"] = str(max(200, args.orders))
     subprocess.run([sys.executable, str(SEED)], env=env, check=True, cwd=str(ROOT))
     print(f"DEMO_DATABASE_URL={demo_dsn}")
 

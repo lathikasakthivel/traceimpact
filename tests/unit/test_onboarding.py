@@ -10,10 +10,10 @@ import pytest
 from click.testing import CliRunner
 from rich.console import Console
 
-from planguard.cli.helpers import console as helpers_console
-from planguard.cli.main import cli
-from planguard.discovery import connection_failure_hint, validate_database_url
-from planguard.errors import ConfigurationError
+from traceimpact.cli.helpers import console as helpers_console
+from traceimpact.cli.main import cli
+from traceimpact.discovery import connection_failure_hint, validate_database_url
+from traceimpact.errors import ConfigurationError
 
 
 class _Capture:
@@ -30,9 +30,9 @@ def capture_console(monkeypatch):
     cap = _Capture()
     modules = [helpers_console.__module__]
     for name in (
-        "planguard.cli.main",
-        "planguard.cli.commands.core",
-        "planguard.cli.commands.scan",
+        "traceimpact.cli.main",
+        "traceimpact.cli.commands.core",
+        "traceimpact.cli.commands.scan",
     ):
         modules.append(name)
     for name in modules:
@@ -91,14 +91,14 @@ def test_connection_failure_hint_maps_common_postgres_errors():
         "could not translate host name": "host name",
         "SSL error: certificate verify failed": "sslmode",
         "FATAL: sorry, too many clients already": "max_connections",
-        "some unrecognized failure": "planguard doctor",
+        "some unrecognized failure": "traceimpact doctor",
     }
     for error, expected in cases.items():
         assert expected in connection_failure_hint(error).lower()
 
 
 def test_init_validates_database_url_and_prints_platform_specific_next_steps(tmp_path, monkeypatch, capture_console):
-    for name in ("PLANGUARD_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
+    for name in ("TRACEIMPACT_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
         monkeypatch.delenv(name, raising=False)
 
     bad = tmp_path / "bad"
@@ -107,7 +107,7 @@ def test_init_validates_database_url_and_prints_platform_specific_next_steps(tmp
     assert result.exit_code == 2
     assert "PostgreSQL URL" in text
     assert "topsecret" not in text
-    assert not (bad / "planguard.yml").exists()
+    assert not (bad / "traceimpact.yml").exists()
 
     capture_console.buffer.seek(0)
     capture_console.buffer.truncate(0)
@@ -116,13 +116,13 @@ def test_init_validates_database_url_and_prints_platform_specific_next_steps(tmp
     text = result.output + capture_console.text()
     assert result.exit_code == 0, text
     assert "Next steps" in text
-    assert "planguard doctor" in text
-    assert "planguard benchmark --label main" in text
-    assert "planguard check --baseline main" in text
+    assert "traceimpact doctor" in text
+    assert "traceimpact benchmark --label main" in text
+    assert "traceimpact check --baseline main" in text
     if os.name == "nt":
-        assert "$env:PLANGUARD_DATABASE_URL" in text
+        assert "$env:TRACEIMPACT_DATABASE_URL" in text
     else:
-        assert "export PLANGUARD_DATABASE_URL" in text
+        assert "export TRACEIMPACT_DATABASE_URL" in text
 
 
 def test_scan_rejects_invalid_database_override_with_exit_code_2(tmp_path, capture_console):
@@ -134,7 +134,7 @@ def test_scan_rejects_invalid_database_override_with_exit_code_2(tmp_path, captu
 
 
 def test_doctor_reports_platform_policy_and_url_guidance(tmp_path, monkeypatch, capture_console):
-    for name in ("PLANGUARD_DATABASE_URL", "DATABASE_URL"):
+    for name in ("TRACEIMPACT_DATABASE_URL", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     project = tmp_path / "p"
     assert invoke("init", "--dir", str(project), "--no-example").exit_code == 0
@@ -143,7 +143,7 @@ def test_doctor_reports_platform_policy_and_url_guidance(tmp_path, monkeypatch, 
     result = invoke(
         "doctor",
         "--config",
-        str(project / "planguard.yml"),
+        str(project / "traceimpact.yml"),
         "--db",
         "not-a-postgres-url",
     )

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import textwrap
 
-from planguard.code_attribution.extractor import (
+from traceimpact.code_attribution.extractor import (
     extract_queries_from_csharp,
     extract_queries_from_source,
 )
-from planguard.discovery import discover_project, generate_config_yaml
-from planguard.sql.parser import fingerprint_sql
+from traceimpact.discovery import discover_project, generate_config_yaml
+from traceimpact.sql.parser import fingerprint_sql
 
 
 def _by_function(source: str, filename: str = "app.py"):
@@ -486,7 +486,7 @@ public class Plain {
 
 
 def test_discovery_detects_dotnet_efcore_project_and_embedded_queries(tmp_path, monkeypatch):
-    for name in ("PLANGUARD_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
+    for name in ("TRACEIMPACT_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
         monkeypatch.delenv(name, raising=False)
     root = tmp_path / "orders-api"
     (root / "Data").mkdir(parents=True)
@@ -532,7 +532,7 @@ def test_discovery_detects_dotnet_efcore_project_and_embedded_queries(tmp_path, 
 
 
 def test_discovery_plain_csharp_project_is_dotnet_only(tmp_path, monkeypatch):
-    for name in ("PLANGUARD_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
+    for name in ("TRACEIMPACT_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
         monkeypatch.delenv(name, raising=False)
     root = tmp_path / "console-app"
     root.mkdir()
@@ -549,7 +549,7 @@ def test_discovery_plain_csharp_project_is_dotnet_only(tmp_path, monkeypatch):
 
 
 def test_discovery_detects_efcore_from_content_without_csproj(tmp_path, monkeypatch):
-    for name in ("PLANGUARD_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
+    for name in ("TRACEIMPACT_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"):
         monkeypatch.delenv(name, raising=False)
     root = tmp_path / "ef-app"
     root.mkdir()

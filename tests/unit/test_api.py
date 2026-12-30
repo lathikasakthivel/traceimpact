@@ -9,12 +9,12 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from planguard.analysis.statistics import latency_stats  # noqa: E402
-from planguard.api.app import create_app  # noqa: E402
-from planguard.models.benchmark import BenchmarkRun, QueryMetrics  # noqa: E402
-from planguard.models.regression import ComparisonReport  # noqa: E402
-from planguard.storage.ids import baseline_from_metrics  # noqa: E402
-from planguard.storage.sqlite_store import SQLiteStore  # noqa: E402
+from traceimpact.analysis.statistics import latency_stats  # noqa: E402
+from traceimpact.api.app import create_app  # noqa: E402
+from traceimpact.models.benchmark import BenchmarkRun, QueryMetrics  # noqa: E402
+from traceimpact.models.regression import ComparisonReport  # noqa: E402
+from traceimpact.storage.ids import baseline_from_metrics  # noqa: E402
+from traceimpact.storage.sqlite_store import SQLiteStore  # noqa: E402
 
 
 def _metrics(query_id: str, latencies: list[float]) -> QueryMetrics:
@@ -31,18 +31,18 @@ def _metrics(query_id: str, latencies: list[float]) -> QueryMetrics:
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    monkeypatch.delenv("PLANGUARD_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TRACEIMPACT_DATABASE_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    config_path = tmp_path / "planguard.yml"
+    config_path = tmp_path / "traceimpact.yml"
     config_path.write_text(
         "project: api-test\n"
         "database:\n"
         "  adapter: postgres\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n",
+        "  path: .traceimpact/traceimpact.db\n",
         encoding="utf-8",
     )
-    store = SQLiteStore(tmp_path / ".planguard" / "planguard.db")
+    store = SQLiteStore(tmp_path / ".traceimpact" / "traceimpact.db")
     run = BenchmarkRun(
         id="run-1",
         kind="benchmark",
@@ -76,7 +76,7 @@ def client(project):
 
 
 def test_health(client):
-    from planguard.version import __version__
+    from traceimpact.version import __version__
 
     response = client.get("/health")
     assert response.status_code == 200
@@ -138,13 +138,13 @@ def test_latest_report_formats(client):
     html = client.get("/api/v1/report/latest")
     assert html.status_code == 200
     assert html.headers["content-type"].startswith("text/html")
-    assert "PlanGuard Report" in html.text
+    assert "TraceImpact Report" in html.text
     assert "api-test" in html.text
 
     markdown = client.get("/api/v1/report/latest", params={"format": "markdown"})
     assert markdown.status_code == 200
     assert markdown.headers["content-type"].startswith("text/plain")
-    assert markdown.text.startswith("# PlanGuard Report")
+    assert markdown.text.startswith("# TraceImpact Report")
 
     as_json = client.get("/api/v1/report/latest", params={"format": "json"})
     assert as_json.status_code == 200
@@ -158,7 +158,7 @@ def test_latest_report_formats(client):
 
 def test_latest_report_without_runs_returns_404(project, tmp_path):
     config_path = tmp_path / "empty.yml"
-    config_path.write_text("project: empty\nmetadata:\n  path: .planguard/empty.db\n", encoding="utf-8")
+    config_path.write_text("project: empty\nmetadata:\n  path: .traceimpact/empty.db\n", encoding="utf-8")
     client = TestClient(create_app(str(config_path)))
     response = client.get("/api/v1/report/latest")
     assert response.status_code == 404
@@ -192,13 +192,13 @@ def _impact_project(tmp_path):
         "SELECT id FROM orders WHERE status = 'paid' ORDER BY created_at DESC LIMIT 10;\n",
         encoding="utf-8",
     )
-    config_path = tmp_path / "planguard.yml"
+    config_path = tmp_path / "traceimpact.yml"
     config_path.write_text(
         "project: api-impact\n"
         "database:\n"
         "  adapter: postgres\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         "  queries:\n"
         "    - queries.sql\n"
@@ -210,7 +210,7 @@ def _impact_project(tmp_path):
 
 
 def test_impact_and_verification_endpoints(tmp_path, monkeypatch):
-    monkeypatch.delenv("PLANGUARD_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TRACEIMPACT_DATABASE_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     config_path = _impact_project(tmp_path)
     client = TestClient(create_app(str(config_path)))
@@ -257,10 +257,10 @@ def test_impact_and_verification_endpoints(tmp_path, monkeypatch):
     assert [c["id"] for c in candidates.json()["candidates"]] == [candidate_id]
 
     # Persist a verification directly through the store and read it back.
-    from planguard.models.impact import VerificationResult
-    from planguard.storage.sqlite_store import SQLiteStore
+    from traceimpact.models.impact import VerificationResult
+    from traceimpact.storage.sqlite_store import SQLiteStore
 
-    store = SQLiteStore(tmp_path / ".planguard" / "planguard.db")
+    store = SQLiteStore(tmp_path / ".traceimpact" / "traceimpact.db")
     store.save_verification(
         VerificationResult(
             id="verif-api",

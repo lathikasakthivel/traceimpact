@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from planguard.code_attribution.extractor import (
+from traceimpact.code_attribution.extractor import (
     extract_queries_from_csharp,
     extract_queries_from_file,
     extract_queries_from_source,
 )
-from planguard.sql.parser import fingerprint_sql
+from traceimpact.sql.parser import fingerprint_sql
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "orm"
 
@@ -366,7 +366,7 @@ def test_django_static_sql_matches_runtime_compiled_queries():
         country = models.TextField()
 
         class Meta:
-            app_label = "planguard_probe"
+            app_label = "traceimpact_probe"
 
     class Order(models.Model):
         customer = models.ForeignKey(Customer, on_delete=models.CASCADE)
@@ -375,7 +375,7 @@ def test_django_static_sql_matches_runtime_compiled_queries():
         created_at = models.DateTimeField()
 
         class Meta:
-            app_label = "planguard_probe"
+            app_label = "traceimpact_probe"
             db_table = "orders"
 
     def runtime_sql(queryset) -> str:

@@ -18,23 +18,25 @@ import pytest
 from click.testing import CliRunner
 from psycopg2 import sql as pg_sql
 
-from planguard.adapters.postgres.adapter import PostgresAdapter
-from planguard.benchmark.isolation import replace_database_in_dsn
-from planguard.benchmark.orchestrator import run_benchmark
-from planguard.cli.helpers import resolve_queries
-from planguard.cli.main import cli
-from planguard.config import load_config
-from planguard.impact.drift import detect_schema_drift
-from planguard.impact.locks import analyze_lock_risks, probe_ddl_lock_contention
-from planguard.impact.verify import verify_fix
-from planguard.models.impact import FixCandidate, ImpactRecord
-from planguard.storage.ids import baseline_from_metrics
-from planguard.storage.sqlite_store import SQLiteStore
+from traceimpact.adapters.postgres.adapter import PostgresAdapter
+from traceimpact.benchmark.isolation import replace_database_in_dsn
+from traceimpact.benchmark.orchestrator import run_benchmark
+from traceimpact.cli.helpers import resolve_queries
+from traceimpact.cli.main import cli
+from traceimpact.config import load_config
+from traceimpact.impact.drift import detect_schema_drift
+from traceimpact.impact.locks import analyze_lock_risks, probe_ddl_lock_contention
+from traceimpact.impact.verify import verify_fix
+from traceimpact.models.impact import FixCandidate, ImpactRecord
+from traceimpact.storage.ids import baseline_from_metrics
+from traceimpact.storage.sqlite_store import SQLiteStore
 
 pytestmark = pytest.mark.integration
 
-MAINTENANCE_DSN = os.environ.get(
-    "PLANGUARD_TEST_DATABASE_URL", "postgresql://postgres@localhost:5432/postgres"
+MAINTENANCE_DSN = (
+    os.environ.get("TRACEIMPACT_TEST_DATABASE_URL")
+    or os.environ.get("PLANGUARD_TEST_DATABASE_URL")
+    or "postgresql://postgres@localhost:5432/postgres"
 )
 
 SCHEMA_001 = """
@@ -96,7 +98,7 @@ def pg_dsn() -> str:
 
 @pytest.fixture
 def isolated_db(pg_dsn):
-    name = f"planguard_s3_{uuid.uuid4().hex[:10]}"
+    name = f"traceimpact_s3_{uuid.uuid4().hex[:10]}"
     admin = _connect(pg_dsn)
     admin.autocommit = True
     with admin.cursor() as cur:
@@ -134,7 +136,7 @@ def _config_text(
         "  statement_timeout_ms: 30000",
         "metadata:",
         "  store: sqlite",
-        "  path: .planguard/planguard.db",
+        "  path: .traceimpact/traceimpact.db",
         "benchmarks:",
         f"  iterations: {iterations}",
         f"  warmup: {warmup}",
@@ -164,7 +166,7 @@ def _write_drift_project(root: Path, dsn: str, migration_sql: str = SCHEMA_001) 
     (root / "migrations").mkdir(parents=True)
     (root / "migrations" / "001_initial.sql").write_text(migration_sql, encoding="utf-8")
     (root / "queries.sql").write_text(QUERIES_SQL, encoding="utf-8")
-    (root / "planguard.yml").write_text(
+    (root / "traceimpact.yml").write_text(
         _config_text(dsn, "migrations", iterations=2, warmup=0), encoding="utf-8"
     )
 
@@ -177,11 +179,11 @@ def _write_verify_project(root: Path, dsn: str) -> None:
     (root / "migrations_head" / "002_regression.sql").write_text(MIGRATION_002, encoding="utf-8")
     (root / "seed.sql").write_text(SEED_SQL, encoding="utf-8")
     (root / "queries.sql").write_text(QUERIES_SQL, encoding="utf-8")
-    (root / "planguard-base.yml").write_text(
+    (root / "traceimpact-base.yml").write_text(
         _config_text(dsn, "migrations_base", seed_sql="seed.sql", iterations=6, warmup=1),
         encoding="utf-8",
     )
-    (root / "planguard-head.yml").write_text(
+    (root / "traceimpact-head.yml").write_text(
         _config_text(dsn, "migrations_head", seed_sql="seed.sql", iterations=6, warmup=1),
         encoding="utf-8",
     )
@@ -243,7 +245,7 @@ def test_live_introspection_matches_migrations_and_reports_temporary_drift(
     finally:
         adapter.close()
 
-    config = load_config(str(root / "planguard.yml"))
+    config = load_config(str(root / "traceimpact.yml"))
     in_sync = detect_schema_drift(config)
     assert in_sync.drifted is False, [item.model_dump() for item in in_sync.items]
     assert in_sync.items == []
@@ -285,7 +287,7 @@ def test_live_introspection_matches_migrations_and_reports_temporary_drift(
         [
             "drift",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "-o",
@@ -311,7 +313,7 @@ def test_live_introspection_matches_migrations_and_reports_temporary_drift(
         [
             "drift",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "-o",
@@ -330,7 +332,7 @@ def test_replay_applies_migrations_in_isolation_without_touching_target(
     # Target database is intentionally empty; only replay will create the schema.
     assert _schema_objects(isolated_db)["tables"] == []
 
-    config = load_config(str(root / "planguard.yml"))
+    config = load_config(str(root / "traceimpact.yml"))
     live = detect_schema_drift(config)
     assert live.drifted is True
     assert any(item.operation == "table_dropped" and item.table == "orders" for item in live.items)
@@ -353,7 +355,7 @@ def test_replay_applies_migrations_in_isolation_without_touching_target(
         [
             "drift",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--replay",
             "--format",
             "json",
@@ -417,12 +419,12 @@ def test_composed_verification_on_scratch_isolation_with_lock_probe_and_throughp
     root = tmp_path / "proj"
     _write_verify_project(root, isolated_db)
 
-    base_config = load_config(str(root / "planguard-base.yml"))
+    base_config = load_config(str(root / "traceimpact-base.yml"))
     base_queries = resolve_queries(base_config)
     runs = run_benchmark(base_config, base_queries)
     run = runs[0]
     assert all(q.error is None for q in run.queries), [q.error for q in run.queries]
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     try:
         store.save_run(run)
         for metrics in run.queries:
@@ -452,7 +454,7 @@ def test_composed_verification_on_scratch_isolation_with_lock_probe_and_throughp
             )
         )
 
-        head_config = load_config(str(root / "planguard-head.yml"))
+        head_config = load_config(str(root / "traceimpact-head.yml"))
         queries = resolve_queries(head_config)
         result = verify_fix(
             head_config,

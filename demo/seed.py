@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""Deterministic dataset generator for the PlanGuard e-commerce demo.
+"""Deterministic dataset generator for the TraceImpact e-commerce demo.
 
 Usage:
-    python seed.py --db postgresql://postgres@localhost:5432/planguard_demo --orders 20000
+    python seed.py --db postgresql://postgres@localhost:5432/traceimpact_demo --orders 20000
 
-When invoked by PlanGuard (benchmarks.seed_script) the connection string and
-dataset size arrive via ``PLANGUARD_DATABASE_URL`` and ``PLANGUARD_DATASET_SIZE``.
+When invoked by TraceImpact (benchmarks.seed_script) the connection string and
+dataset size arrive via ``TRACEIMPACT_DATABASE_URL`` and ``TRACEIMPACT_DATASET_SIZE``.
 The dataset size is the number of orders; customers, products and order items
 are derived from it so the data distribution stays stable across sizes.
 """
@@ -48,12 +48,12 @@ def generate_orders(order_count: int) -> list[tuple]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Seed the PlanGuard demo database")
-    parser.add_argument("--db", default=os.environ.get("PLANGUARD_DATABASE_URL") or os.environ.get("DATABASE_URL"))
-    parser.add_argument("--orders", type=int, default=int(os.environ.get("PLANGUARD_DATASET_SIZE", "20000")))
+    parser = argparse.ArgumentParser(description="Seed the TraceImpact demo database")
+    parser.add_argument("--db", default=os.environ.get("TRACEIMPACT_DATABASE_URL") or os.environ.get("DATABASE_URL"))
+    parser.add_argument("--orders", type=int, default=int(os.environ.get("TRACEIMPACT_DATASET_SIZE", "20000")))
     args = parser.parse_args()
     if not args.db:
-        raise SystemExit("No database URL: pass --db or set PLANGUARD_DATABASE_URL")
+        raise SystemExit("No database URL: pass --db or set TRACEIMPACT_DATABASE_URL")
 
     order_count = max(100, args.orders)
     customer_count = max(50, order_count // 4)

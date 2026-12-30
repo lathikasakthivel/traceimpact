@@ -1,0 +1,47 @@
+# Simulates a pull request that introduced the regression migration (002) and
+# does NOT include the fix (003). Use with `gate` to see TraceImpact fail the build.
+project: demo-ecommerce
+
+database:
+  url: ${TRACEIMPACT_DATABASE_URL:-postgresql://postgres@localhost:5432/traceimpact_demo}
+  adapter: postgres
+  statement_timeout_ms: 120000
+
+metadata:
+  store: sqlite
+  path: .traceimpact/traceimpact.db
+
+benchmarks:
+  iterations: 40
+  warmup: 8
+  concurrency: 1
+  queries:
+    - queries.sql
+  migrations_dir: migrations
+  migrations_exclude:
+    - "003_fix.sql"
+  seed_script: seed.py
+  dataset_sizes: []
+
+thresholds:
+  latency_pct: 20
+  buffer_read_pct: 50
+  p_value: 0.05
+  min_effect: 0.3
+  scan_change: critical
+  join_change: warning
+  max_seq_scan_rows: 1000
+  row_estimate_error: 10
+  gate_fail_on: warning
+
+isolation:
+  mode: scratch
+  database: postgres
+  keep: false
+
+ci:
+  baseline: main
+  fail_on: warning
+  report: reports/regression-report.html
+  json_report: reports/regression-report.json
+  markdown_report: reports/regression-report.md

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from planguard.adapters.postgres.plan_parser import parse_explain_json
-from planguard.errors import PlanParseError
-from planguard.models.plan import PlanIR, PlanNode
+from traceimpact.adapters.postgres.plan_parser import parse_explain_json
+from traceimpact.errors import PlanParseError
+from traceimpact.models.plan import PlanIR, PlanNode
 
 
 def test_seq_scan_fixture(plan_factory):

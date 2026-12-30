@@ -1,6 +1,6 @@
-"""SQLAlchemy models for the PlanGuard e-commerce demo.
+"""SQLAlchemy models for the TraceImpact e-commerce demo.
 
-SQLAlchemy is optional for the demo: PlanGuard's static extractor parses this
+SQLAlchemy is optional for the demo: TraceImpact's static extractor parses this
 file without importing it. Install ``sqlalchemy`` if you want to execute the
 ORM repository against a seeded database.
 """

@@ -9,9 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from planguard.config import Config, RuntimeConfig
-from planguard.models.runtime import RuntimeSource
-from planguard.runtime.recorder import (
+from traceimpact.config import Config, RuntimeConfig
+from traceimpact.models.runtime import RuntimeSource
+from traceimpact.runtime.recorder import (
     RuntimeRecorder,
     canonical_params_json,
     collapse_in_lists,
@@ -106,7 +106,7 @@ def test_unparseable_sql_falls_back_to_hardened_normalization(monkeypatch):
     def broken(_sql):
         raise ValueError("parser unavailable")
 
-    monkeypatch.setattr("planguard.runtime.recorder._normalize_strict", broken)
+    monkeypatch.setattr("traceimpact.runtime.recorder._normalize_strict", broken)
     _, capture, event = _capture_single(
         "SELECT * FROM weird WHERE token = 'top-secret-value' AND n = 987654"
     )
@@ -118,7 +118,7 @@ def test_unparseable_sql_falls_back_to_hardened_normalization(monkeypatch):
 
 
 def test_repeated_sql_reuses_normalization_cache_without_retaining_raw_sql(monkeypatch):
-    from planguard.runtime import recorder as recorder_module
+    from traceimpact.runtime import recorder as recorder_module
 
     recorder_module._NORMALIZATION_CACHE.clear()
     calls = []
@@ -662,7 +662,7 @@ def test_recorder_failure_is_isolated_and_counted(monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("recorder internal failure")
 
-    monkeypatch.setattr("planguard.runtime.recorder._normalize_sql_safe", broken)
+    monkeypatch.setattr("traceimpact.runtime.recorder._normalize_sql_safe", broken)
     recorder = RuntimeRecorder(auto_git=False)
     with recorder.request(endpoint="/x"):
         # Must not raise into application code.
@@ -696,7 +696,7 @@ def test_bad_status_code_is_isolated():
 
 
 def test_auto_git_metadata_is_attached_when_available(monkeypatch):
-    import planguard.git_utils as git_utils
+    import traceimpact.git_utils as git_utils
 
     monkeypatch.setattr(git_utils, "current_commit", lambda: "deadbeef")
     monkeypatch.setattr(git_utils, "current_branch", lambda: "main")
@@ -707,7 +707,7 @@ def test_auto_git_metadata_is_attached_when_available(monkeypatch):
 
 
 def test_git_metadata_failure_is_ignored(monkeypatch):
-    import planguard.git_utils as git_utils
+    import traceimpact.git_utils as git_utils
 
     def broken():
         raise RuntimeError("no git")

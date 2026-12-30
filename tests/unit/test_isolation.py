@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from planguard.benchmark.isolation import (
+from traceimpact.benchmark.isolation import (
     DockerIsolation,
     NoneIsolation,
     ScratchIsolation,
@@ -14,8 +14,8 @@ from planguard.benchmark.isolation import (
     free_port,
     replace_database_in_dsn,
 )
-from planguard.config import Config
-from planguard.errors import IsolationError
+from traceimpact.config import Config
+from traceimpact.errors import IsolationError
 
 
 def test_replace_database_in_url_dsn():
@@ -77,7 +77,7 @@ def test_free_port_returns_usable_port():
 
 
 def test_docker_provider_raises_clear_error_when_docker_missing(monkeypatch):
-    monkeypatch.setattr("planguard.benchmark.isolation.docker_available", lambda: False)
+    monkeypatch.setattr("traceimpact.benchmark.isolation.docker_available", lambda: False)
     provider = DockerIsolation(Config(isolation={"mode": "docker"}), "postgresql://h/db")
     with pytest.raises(IsolationError, match="Docker is not available"):
         with provider.session():

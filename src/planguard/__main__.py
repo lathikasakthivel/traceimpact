@@ -1,8 +1,11 @@
-"""Allow ``python -m planguard`` as an alternative to the console script."""
+﻿"""Allow ``python -m planguard`` as a deprecated TraceImpact entry point."""
 
 from __future__ import annotations
 
-from planguard.cli.main import cli
+import sys
 
-if __name__ == "__main__":  # pragma: no cover
-    cli()
+from traceimpact.cli.main import legacy_main
+
+
+if __name__ == "__main__":
+    sys.exit(legacy_main())

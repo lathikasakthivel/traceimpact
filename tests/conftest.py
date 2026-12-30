@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for PlanGuard's test suite."""
+"""Shared pytest fixtures for TraceImpact's test suite."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from typing import Callable
 
 import pytest
 
-from planguard.adapters.postgres.plan_parser import parse_explain_json
-from planguard.config import Config
-from planguard.models.plan import PlanIR
+from traceimpact.adapters.postgres.plan_parser import parse_explain_json
+from traceimpact.config import Config
+from traceimpact.models.plan import PlanIR
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

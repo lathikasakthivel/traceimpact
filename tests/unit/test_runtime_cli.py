@@ -1,4 +1,4 @@
-"""Unit tests for ``planguard runtime analyze`` and ``planguard runtime compare``."""
+"""Unit tests for ``traceimpact runtime analyze`` and ``traceimpact runtime compare``."""
 
 from __future__ import annotations
 
@@ -9,16 +9,16 @@ import pytest
 from click.testing import CliRunner
 from rich.console import Console
 
-from planguard.cli import helpers as helpers_module
-from planguard.cli.commands import runtime as runtime_module
-from planguard.cli.main import cli
-from planguard.models.runtime import (
+from traceimpact.cli import helpers as helpers_module
+from traceimpact.cli.commands import runtime as runtime_module
+from traceimpact.cli.main import cli
+from traceimpact.models.runtime import (
     QueryEvent,
     RuntimeCapture,
     RuntimeCaptureMetadata,
     RuntimeRequest,
 )
-from planguard.runtime.capture import write_capture
+from traceimpact.runtime.capture import write_capture
 
 
 def _runner() -> CliRunner:
@@ -70,10 +70,10 @@ def capture_console(monkeypatch):
 def _project(tmp_path, *, runtime_extra: str = "") -> object:
     root = tmp_path / "proj"
     root.mkdir()
-    (root / "planguard.yml").write_text(
+    (root / "traceimpact.yml").write_text(
         "project: runtime-cli\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "runtime:\n"
         "  min_repetitions: 5\n"
         "  min_distinct_bindings: 2\n"
@@ -84,7 +84,7 @@ def _project(tmp_path, *, runtime_extra: str = "") -> object:
 
 
 def _config_path(root) -> str:
-    return str(root / "planguard.yml")
+    return str(root / "traceimpact.yml")
 
 
 def _request(
@@ -279,7 +279,7 @@ def test_analyze_terminal_renders_n_plus_one_endpoints_mapping_and_correlation(
 def test_analyze_json_is_valid_structured_and_returns_privately_redacted_evidence(
     tmp_path, capture_console
 ):
-    from planguard.runtime.recorder import RuntimeRecorder
+    from traceimpact.runtime.recorder import RuntimeRecorder
 
     root = _project(tmp_path)
     recorder = RuntimeRecorder(project="runtime-cli", auto_git=False)

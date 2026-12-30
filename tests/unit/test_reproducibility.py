@@ -7,33 +7,33 @@ from pathlib import Path
 
 import pytest
 
-from planguard.adapters.base import DatabaseAdapter, ExecutionMeasurement, RelationStats
-from planguard.adapters.postgres.plan_parser import parse_explain_json
-from planguard.analysis.regression import compare_query, compare_run
-from planguard.analysis.statistics import (
+from traceimpact.adapters.base import DatabaseAdapter, ExecutionMeasurement, RelationStats
+from traceimpact.adapters.postgres.plan_parser import parse_explain_json
+from traceimpact.analysis.regression import compare_query, compare_run
+from traceimpact.analysis.statistics import (
     bootstrap_change_ci,
     coefficient_of_variation_pct,
     latency_stats,
 )
-from planguard.benchmark.executor import ExecutorOptions, benchmark_query
-from planguard.benchmark.orchestrator import (
+from traceimpact.benchmark.executor import ExecutorOptions, benchmark_query
+from traceimpact.benchmark.orchestrator import (
     collect_environment_metadata,
     run_benchmark_on_adapter,
 )
-from planguard.benchmark.profiles import (
+from traceimpact.benchmark.profiles import (
     get_profile,
     list_profiles,
     normalize_cache_mode,
     profile_summary,
 )
-from planguard.cli.helpers import make_executor_options
-from planguard.config import Config
-from planguard.errors import ConfigurationError
-from planguard.models.baseline import Baseline
-from planguard.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
-from planguard.models.index import ExistingIndex
-from planguard.sql.query_files import parse_query_text
-from planguard.storage.ids import baseline_from_metrics
+from traceimpact.cli.helpers import make_executor_options
+from traceimpact.config import Config
+from traceimpact.errors import ConfigurationError
+from traceimpact.models.baseline import Baseline
+from traceimpact.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
+from traceimpact.models.index import ExistingIndex
+from traceimpact.sql.query_files import parse_query_text
+from traceimpact.storage.ids import baseline_from_metrics
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -49,7 +49,7 @@ class FakeAdapter(DatabaseAdapter):
     def __init__(self, settings_row: tuple | None = None) -> None:
         self.executed: list[str] = []
         self.settings_row = settings_row or (
-            "planguard_test",
+            "traceimpact_test",
             "16.11 (Debian 16.11-1.pgdg120+1)",
             "128MB",
             "4MB",
@@ -182,7 +182,7 @@ class TestEnvironmentMetadata:
         options = ExecutorOptions(iterations=4, warmup=2, profile="quick", cache_mode="cold")
         env = collect_environment_metadata(adapter, config, options, dataset_size=123)
         assert env["server_version"] == "PostgreSQL 16.11 (fake)"
-        assert env["database"] == "planguard_test"
+        assert env["database"] == "traceimpact_test"
         assert env["postgres_version"].startswith("16.11")
         assert env["settings"]["shared_buffers"] == "128MB"
         assert env["profile"] == "quick"

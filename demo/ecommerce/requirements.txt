@@ -1,5 +1,5 @@
-# Runtime requirements for the PlanGuard e-commerce demo.
-# psycopg2-binary is already a PlanGuard dependency; SQLAlchemy is optional and
+# Runtime requirements for the TraceImpact e-commerce demo.
+# psycopg2-binary is already a TraceImpact dependency; SQLAlchemy is optional and
 # only needed to execute the ORM repository in repository.py / models.py.
 psycopg2-binary>=2.9
 sqlalchemy>=1.4

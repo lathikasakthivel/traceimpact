@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from planguard.sql.dependencies import (
+from traceimpact.sql.dependencies import (
     DependencyGraph,
     SchemaChange,
     extract_dependencies,

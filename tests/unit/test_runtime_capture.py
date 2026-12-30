@@ -6,10 +6,10 @@ import os
 
 import pytest
 
-from planguard.errors import ConfigurationError, StorageError
-from planguard.models.runtime import RuntimeCapture
-from planguard.runtime.capture import load_capture_file, resolve_capture_ref, write_capture
-from planguard.runtime.recorder import RuntimeRecorder
+from traceimpact.errors import ConfigurationError, StorageError
+from traceimpact.models.runtime import RuntimeCapture
+from traceimpact.runtime.capture import load_capture_file, resolve_capture_ref, write_capture
+from traceimpact.runtime.recorder import RuntimeRecorder
 
 
 def _capture() -> RuntimeCapture:
@@ -77,7 +77,7 @@ def test_write_failure_cleans_temp_file_and_preserves_existing_target(tmp_path, 
     def fail_replace(src, dst):
         raise OSError("disk read-only")
 
-    monkeypatch.setattr("planguard.runtime.capture.os.replace", fail_replace)
+    monkeypatch.setattr("traceimpact.runtime.capture.os.replace", fail_replace)
     with pytest.raises(StorageError, match="Could not write runtime capture"):
         write_capture(_capture(), target)
 

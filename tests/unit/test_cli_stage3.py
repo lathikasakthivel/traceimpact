@@ -14,12 +14,12 @@ import pytest
 from click.testing import CliRunner
 from rich.console import Console
 
-from planguard.cli import helpers as helpers_module
-from planguard.cli.commands import drift as drift_module
-from planguard.cli.commands import impact as impact_module
-from planguard.cli.commands import verify as verify_module
-from planguard.cli.main import cli
-from planguard.models.impact import (
+from traceimpact.cli import helpers as helpers_module
+from traceimpact.cli.commands import drift as drift_module
+from traceimpact.cli.commands import impact as impact_module
+from traceimpact.cli.commands import verify as verify_module
+from traceimpact.cli.main import cli
+from traceimpact.models.impact import (
     CompositionMember,
     CompositionResult,
     FixCandidate,
@@ -30,8 +30,8 @@ from planguard.models.impact import (
     SchemaDriftReport,
     VerificationResult,
 )
-from planguard.storage.sqlite_store import SQLiteStore
-from planguard.version import __version__
+from traceimpact.storage.sqlite_store import SQLiteStore
+from traceimpact.version import __version__
 
 QUERIES = "-- name: q1\nSELECT * FROM orders WHERE status = 'paid';\n"
 
@@ -59,7 +59,7 @@ class _ConsoleCapture:
 def capture_console(monkeypatch):
     """Redirect Rich console output (module-level Console objects) to a buffer."""
     cap = _ConsoleCapture()
-    main_module = importlib.import_module("planguard.cli.main")
+    main_module = importlib.import_module("traceimpact.cli.main")
     for module in (helpers_module, drift_module, impact_module, verify_module, main_module):
         if hasattr(module, "console"):
             monkeypatch.setattr(module, "console", cap.console)
@@ -74,13 +74,13 @@ def _project(tmp_path: Path, *, mode: str = "scratch") -> Path:
         encoding="utf-8",
     )
     (root / "queries.sql").write_text(QUERIES, encoding="utf-8")
-    (root / "planguard.yml").write_text(
+    (root / "traceimpact.yml").write_text(
         "project: stage3-cli\n"
         "database:\n"
         "  url: postgresql://postgres@localhost:5432/stage3_db\n"
         "  adapter: postgres\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         "  queries:\n"
         "    - queries.sql\n"
@@ -98,7 +98,7 @@ def _project(tmp_path: Path, *, mode: str = "scratch") -> Path:
 
 
 def _seed_candidates(root: Path, candidates: list[FixCandidate]) -> None:
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     try:
         store.save_impact(
             ImpactRecord(
@@ -190,13 +190,13 @@ def test_version_is_stage3_and_help_lists_new_commands():
         assert option in verify_help.output
 
 
-def test_python_m_planguard_version():
+def test_python_m_traceimpact_version():
     root = Path(__file__).resolve().parents[2]
     env = dict(os.environ)
     env["PYTHONPATH"] = str(root / "src") + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONIOENCODING"] = "utf-8"
     result = subprocess.run(
-        [sys.executable, "-m", "planguard", "--version"],
+        [sys.executable, "-m", "traceimpact", "--version"],
         cwd=root,
         env=env,
         capture_output=True,
@@ -204,11 +204,11 @@ def test_python_m_planguard_version():
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "planguard, version 0.5.0"
+    assert result.stdout.strip() == "traceimpact, version 0.5.0"
 
 
 # ---------------------------------------------------------------------------
-# planguard drift
+# traceimpact drift
 # ---------------------------------------------------------------------------
 
 
@@ -222,7 +222,7 @@ def test_drift_in_sync_terminal_output(tmp_path, monkeypatch, capture_console):
 
     monkeypatch.setattr(drift_module, "detect_schema_drift", fake_detect)
     runner = CliRunner()
-    result = runner.invoke(cli, ["drift", "--config", str(root / "planguard.yml")])
+    result = runner.invoke(cli, ["drift", "--config", str(root / "traceimpact.yml")])
     assert result.exit_code == 0, result.output
     out = result.output + capture_console.text()
     assert "in sync" in out
@@ -242,7 +242,7 @@ def test_drift_detected_exits_10_and_no_fail_returns_0(tmp_path, monkeypatch, ca
     root = _project(tmp_path)
     monkeypatch.setattr(drift_module, "detect_schema_drift", lambda config, **kwargs: _drift_report(drifted=True))
     runner = CliRunner()
-    failed = runner.invoke(cli, ["drift", "--config", str(root / "planguard.yml")])
+    failed = runner.invoke(cli, ["drift", "--config", str(root / "traceimpact.yml")])
     assert failed.exit_code == 10, failed.output
     out = failed.output + capture_console.text()
     assert "drift detected" in out
@@ -253,7 +253,7 @@ def test_drift_detected_exits_10_and_no_fail_returns_0(tmp_path, monkeypatch, ca
 
     capture_console.clear()
     relaxed = runner.invoke(
-        cli, ["drift", "--config", str(root / "planguard.yml"), "--no-fail"]
+        cli, ["drift", "--config", str(root / "traceimpact.yml"), "--no-fail"]
     )
     assert relaxed.exit_code == 0, relaxed.output
     assert "drift detected" in relaxed.output + capture_console.text()
@@ -276,7 +276,7 @@ def test_drift_json_output_file_and_forwarded_options(tmp_path, monkeypatch, cap
         [
             "drift",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--db",
             "postgresql://override@localhost/other",
             "--migration",
@@ -320,7 +320,7 @@ def test_drift_json_stdout_with_no_fail(tmp_path, monkeypatch):
     monkeypatch.setattr(drift_module, "detect_schema_drift", lambda config, **kwargs: _drift_report(drifted=False))
     runner = CliRunner()
     result = runner.invoke(
-        cli, ["drift", "--config", str(root / "planguard.yml"), "--format", "json"]
+        cli, ["drift", "--config", str(root / "traceimpact.yml"), "--format", "json"]
     )
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
@@ -333,13 +333,13 @@ def test_drift_reports_missing_setup_errors(tmp_path, capture_console):
     # BenchmarkError handled by the CLI with exit code 6.
     root = tmp_path / "empty-proj"
     root.mkdir()
-    (root / "planguard.yml").write_text(
+    (root / "traceimpact.yml").write_text(
         "project: empty\n"
         "database:\n"
         "  url: postgresql://postgres@localhost:5432/empty_db\n"
         "  adapter: postgres\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         "  queries:\n"
         "    - queries.sql\n"
@@ -349,13 +349,13 @@ def test_drift_reports_missing_setup_errors(tmp_path, capture_console):
         encoding="utf-8",
     )
     runner = CliRunner()
-    result = runner.invoke(cli, ["drift", "--config", str(root / "planguard.yml")])
+    result = runner.invoke(cli, ["drift", "--config", str(root / "traceimpact.yml")])
     assert result.exit_code == 6, result.output
     assert "No migration files found" in result.output + capture_console.text()
 
 
 # ---------------------------------------------------------------------------
-# planguard impact compose
+# traceimpact impact compose
 # ---------------------------------------------------------------------------
 
 
@@ -398,7 +398,7 @@ def test_impact_compose_compatible_json_and_terminal(tmp_path, capture_console):
             "c2",
             "c3",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--json",
             "-o",
             str(out_file),
@@ -419,7 +419,7 @@ def test_impact_compose_compatible_json_and_terminal(tmp_path, capture_console):
 
     terminal = runner.invoke(
         cli,
-        ["impact", "compose", "c1", "c3", "--config", str(root / "planguard.yml")],
+        ["impact", "compose", "c1", "c3", "--config", str(root / "traceimpact.yml")],
     )
     assert terminal.exit_code == 0, terminal.output
     terminal_out = terminal.output + capture_console.text()
@@ -452,7 +452,7 @@ def test_impact_compose_incompatible_exits_10(tmp_path, capture_console):
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["impact", "compose", "x1", "x2", "--config", str(root / "planguard.yml")],
+        ["impact", "compose", "x1", "x2", "--config", str(root / "traceimpact.yml")],
     )
     assert result.exit_code == 10, result.output
     out = result.output + capture_console.text()
@@ -466,14 +466,14 @@ def test_impact_compose_missing_candidate_is_storage_error(tmp_path, capture_con
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["impact", "compose", "does-not-exist", "--config", str(root / "planguard.yml")],
+        ["impact", "compose", "does-not-exist", "--config", str(root / "traceimpact.yml")],
     )
     assert result.exit_code == 8, result.output
     assert "Fix candidate 'does-not-exist' not found" in result.output + capture_console.text()
 
 
 # ---------------------------------------------------------------------------
-# planguard verify --candidate composition
+# traceimpact verify --candidate composition
 # ---------------------------------------------------------------------------
 
 
@@ -545,14 +545,14 @@ def test_cli_verify_repeated_candidate_composes_and_renders(tmp_path, monkeypatc
         calls.append(([q.id for q in queries], kwargs))
         return _verification_result()
 
-    monkeypatch.setattr("planguard.cli.commands.verify.verify_fix", fake_verify_fix)
+    monkeypatch.setattr("traceimpact.cli.commands.verify.verify_fix", fake_verify_fix)
     runner = CliRunner()
     result = runner.invoke(
         cli,
         [
             "verify",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--candidate",
             "c1",
             "--candidate",
@@ -610,7 +610,7 @@ def test_cli_verify_composed_json_and_exit_code_on_failure(tmp_path, monkeypatch
         ],
     )
     monkeypatch.setattr(
-        "planguard.cli.commands.verify.verify_fix",
+        "traceimpact.cli.commands.verify.verify_fix",
         lambda config, queries, **kwargs: _verification_result(verdict="not_resolved"),
     )
     out_file = tmp_path / "verify.json"
@@ -620,7 +620,7 @@ def test_cli_verify_composed_json_and_exit_code_on_failure(tmp_path, monkeypatch
         [
             "verify",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--candidate",
             "c1",
             "--candidate",
@@ -659,7 +659,7 @@ def test_cli_verify_missing_second_candidate_exits_8(tmp_path, capture_console):
         [
             "verify",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--candidate",
             "c1",
             "--candidate",

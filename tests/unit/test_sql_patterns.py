@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from planguard.sql.patterns import analyze_sql_patterns
+from traceimpact.sql.patterns import analyze_sql_patterns
 
 
 def codes(sql: str) -> list[str]:

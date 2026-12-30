@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from planguard.errors import SqlParseError
-from planguard.sql.parser import (
+from traceimpact.errors import SqlParseError
+from traceimpact.sql.parser import (
     extract_comment_qid,
     extract_parameter_names,
     fingerprint_sql,
@@ -14,7 +14,7 @@ from planguard.sql.parser import (
     to_psycopg_sql,
     validate_sql,
 )
-from planguard.sql.query_files import load_queries_from_paths, parse_query_text
+from traceimpact.sql.query_files import load_queries_from_paths, parse_query_text
 
 
 class TestStatementSplitting:
@@ -145,7 +145,7 @@ class TestNormalisationAndFingerprinting:
 
     def test_fingerprint_ignores_comments_and_whitespace(self):
         plain = "SELECT id FROM orders WHERE status = 'paid'"
-        tagged = "/* planguard:qid=orders_by_status */\nSELECT  id\nFROM orders\nWHERE status = 'shipped'"
+        tagged = "/* traceimpact:qid=orders_by_status */\nSELECT  id\nFROM orders\nWHERE status = 'shipped'"
         assert fingerprint_sql(plain) == fingerprint_sql(tagged)
 
     def test_fingerprint_differs_for_different_structure(self):
@@ -166,8 +166,8 @@ class TestNormalisationAndFingerprinting:
         assert isinstance(normalized, str) and normalized
 
     def test_extract_comment_qid(self):
-        assert extract_comment_qid("/* planguard:qid=order-history */ SELECT 1") == "order-history"
-        assert extract_comment_qid("/* PLANGUARD:QID=abc */ SELECT 1") == "abc"
+        assert extract_comment_qid("/* traceimpact:qid=order-history */ SELECT 1") == "order-history"
+        assert extract_comment_qid("/* TRACEIMPACT:QID=abc */ SELECT 1") == "abc"
         assert extract_comment_qid("SELECT 1") is None
 
     def test_validate_sql(self):
@@ -181,7 +181,7 @@ class TestQueryFiles:
         text = (
             "-- name: report\nSELECT 1;\n"
             "-- name: report\nSELECT 2;\n"
-            "/* planguard:qid=custom */\nSELECT 3;\n"
+            "/* traceimpact:qid=custom */\nSELECT 3;\n"
             "SELECT 4;"
         )
         queries = parse_query_text(text, source_file="q.sql")

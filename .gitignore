@@ -15,13 +15,22 @@ venv/
 htmlcov/
 coverage.xml
 
-# PlanGuard local artifacts
+# TraceImpact local artifacts
+.traceimpact/
+*.traceimpact.db
+traceimpact-report.html
+traceimpact-report.json
+traceimpact-report.md
+.traceimpact-baselines/
+reports/
+
+# Legacy PlanGuard artifacts (safe to keep while migrating; see docs/migration.md)
 .planguard/
 *.planguard.db
 planguard-report.html
 planguard-report.json
 planguard-report.md
-reports/
+.planguard-baselines/
 
 # Environment
 .env

@@ -5,15 +5,15 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
-from planguard.config import Config
-from planguard.impact.catalog import (
+from traceimpact.config import Config
+from traceimpact.impact.catalog import (
     build_catalog,
     diff_catalogs,
     migration_sources_from_paths,
     parse_migration_text_with_notes,
 )
-from planguard.impact.drift import compare_catalogs, detect_schema_drift
-from planguard.sql.dependencies import (
+from traceimpact.impact.drift import compare_catalogs, detect_schema_drift
+from traceimpact.sql.dependencies import (
     DependencyGraph,
     SchemaChange,
     extract_dependencies,

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from planguard.analysis.causality import attribute_operators, diagnose_regression
-from planguard.analysis.plan_diff import diff_plans
+from traceimpact.analysis.causality import attribute_operators, diagnose_regression
+from traceimpact.analysis.plan_diff import diff_plans
 
 
 def test_scan_strategy_regression_is_diagnosed_with_high_confidence(plan_factory):
@@ -113,7 +113,7 @@ def test_attribute_operators_ranks_positive_buffer_deltas(plan_factory):
 
 
 def test_attribute_operators_ranks_matching_operators_by_delta():
-    from planguard.models.plan import PlanIR, PlanNode
+    from traceimpact.models.plan import PlanIR, PlanNode
 
     before = PlanIR(
         root=PlanNode(

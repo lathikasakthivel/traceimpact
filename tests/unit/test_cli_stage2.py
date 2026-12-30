@@ -7,16 +7,16 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from planguard.analysis.statistics import latency_stats
-from planguard.ci.context import PrContext
-from planguard.cli.commands import check as check_module
-from planguard.cli.main import cli
-from planguard.config import load_config
-from planguard.impact import select_changed_queries as real_select_changed_queries
-from planguard.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
-from planguard.models.query import Query
-from planguard.storage.ids import baseline_from_metrics
-from planguard.storage.sqlite_store import SQLiteStore
+from traceimpact.analysis.statistics import latency_stats
+from traceimpact.ci.context import PrContext
+from traceimpact.cli.commands import check as check_module
+from traceimpact.cli.main import cli
+from traceimpact.config import load_config
+from traceimpact.impact import select_changed_queries as real_select_changed_queries
+from traceimpact.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
+from traceimpact.models.query import Query
+from traceimpact.storage.ids import baseline_from_metrics
+from traceimpact.storage.sqlite_store import SQLiteStore
 
 MIGRATION_001 = (
     "CREATE TABLE orders (id integer PRIMARY KEY, customer_id integer, status text, created_at timestamptz);\n"
@@ -55,7 +55,7 @@ def _metric(query: Query, latency: float, reads: int = 10) -> QueryMetrics:
 
 
 def _queries(root: Path) -> list[Query]:
-    from planguard.sql.query_files import load_query_file
+    from traceimpact.sql.query_files import load_query_file
 
     return load_query_file(root / "queries.sql")
 
@@ -66,14 +66,14 @@ def _make_project(tmp_path: Path, *, extra_ci: str = "") -> Path:
     (root / "migrations" / "001_initial.sql").write_text(MIGRATION_001, encoding="utf-8")
     (root / "migrations" / "002_regression.sql").write_text(MIGRATION_002, encoding="utf-8")
     (root / "queries.sql").write_text(QUERIES, encoding="utf-8")
-    config_path = root / "planguard.yml"
+    config_path = root / "traceimpact.yml"
     config_path.write_text(
         "project: check-test\n"
         "database:\n"
         "  url: postgresql://postgres@localhost:5432/check_db\n"
         "  adapter: postgres\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         "  queries:\n"
         "    - queries.sql\n"
@@ -96,8 +96,8 @@ def _make_project(tmp_path: Path, *, extra_ci: str = "") -> Path:
 
 
 def _seed_baselines(root: Path, queries: list[Query], latency: float = 1.0) -> None:
-    config = load_config(str(root / "planguard.yml"))
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    config = load_config(str(root / "traceimpact.yml"))
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     try:
         metrics = [_metric(q, latency) for q in queries]
         run = BenchmarkRun(
@@ -218,7 +218,7 @@ def test_check_selects_changed_queries_and_filters_baselines(tmp_path, monkeypat
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "-o",
@@ -253,7 +253,7 @@ def test_check_selects_changed_queries_and_filters_baselines(tmp_path, monkeypat
     for path in payload["reports"]:
         assert Path(path).is_file()
     assert (root / "reports" / "check.html").is_file()
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     try:
         impact = store.get_impact(payload["impact_id"])
         assert impact is not None
@@ -283,7 +283,7 @@ def test_check_regression_exits_10_and_fail_on_none_passes(tmp_path, monkeypatch
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "--no-publish",
@@ -314,7 +314,7 @@ def test_check_regression_exits_10_and_fail_on_none_passes(tmp_path, monkeypatch
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "--fail-on",
@@ -347,7 +347,7 @@ def test_check_no_affected_queries_skips_benchmarking(tmp_path, monkeypatch):
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "--no-publish",
@@ -364,7 +364,7 @@ def test_check_no_affected_queries_skips_benchmarking(tmp_path, monkeypatch):
     assert captured["queries"] == []
     assert any("No queries selected" in note for note in payload["selection"]["notes"])
     assert "No queries were benchmarked" in payload["summary"]
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     try:
         assert store.list_runs(limit=10) == []
         # The impact record for the changed file was still persisted for traceability.
@@ -394,7 +394,7 @@ def test_check_all_queries_and_no_impact_bypass_selection(tmp_path, monkeypatch)
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "--all-queries",
@@ -415,7 +415,7 @@ def test_check_all_queries_and_no_impact_bypass_selection(tmp_path, monkeypatch)
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "--no-impact",
@@ -446,7 +446,7 @@ def test_check_all_queries_unrelated_changes_do_not_persist_empty_impact(tmp_pat
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "--all-queries",
@@ -459,7 +459,7 @@ def test_check_all_queries_unrelated_changes_do_not_persist_empty_impact(tmp_pat
     payload = json.loads(out_file.read_text(encoding="utf-8"))
     assert payload["selection"]["mode"] == "all"
     assert payload["impact_id"]
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     try:
         assert store.list_impacts() == []
     finally:
@@ -493,7 +493,7 @@ def test_check_publishes_check_run_and_pr_comment_when_enabled(tmp_path, monkeyp
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "-o",
@@ -505,7 +505,7 @@ def test_check_publishes_check_run_and_pr_comment_when_enabled(tmp_path, monkeyp
     assert [p["kind"] for p in payload["published"]] == ["check", "comment"]
     assert len(provider.checks) == 1
     check_call = provider.checks[0]
-    assert check_call["name"] == "PlanGuard"
+    assert check_call["name"] == "TraceImpact"
     assert check_call["head_sha"] == "head456"
     assert check_call["conclusion"] == "success"
     assert check_call["external_id"] == payload["impact_id"]
@@ -513,7 +513,7 @@ def test_check_publishes_check_run_and_pr_comment_when_enabled(tmp_path, monkeyp
     assert len(provider.comments) == 1
     comment_call = provider.comments[0]
     assert comment_call["pr_number"] == 12
-    assert "<!-- planguard:summary -->" in comment_call["marker"]
+    assert "<!-- traceimpact:summary -->" in comment_call["marker"]
 
     # Publishing can be disabled per run and via config.
     provider.checks.clear()
@@ -524,7 +524,7 @@ def test_check_publishes_check_run_and_pr_comment_when_enabled(tmp_path, monkeyp
         [
             "check",
             "--config",
-            str(root / "planguard.yml"),
+            str(root / "traceimpact.yml"),
             "--format",
             "json",
             "--no-publish",
@@ -545,7 +545,7 @@ def test_check_missing_baselines_returns_storage_error(tmp_path, monkeypatch):
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["check", "--config", str(root / "planguard.yml"), "--no-publish", "--no-html", "--no-markdown", "--no-json"],
+        ["check", "--config", str(root / "traceimpact.yml"), "--no-publish", "--no-html", "--no-markdown", "--no-json"],
     )
     assert result.exit_code == 8, result.output
 
@@ -553,7 +553,7 @@ def test_check_missing_baselines_returns_storage_error(tmp_path, monkeypatch):
 def test_check_changed_queries_only_false_benchmarks_all(tmp_path, monkeypatch):
     root = _make_project(tmp_path, extra_ci="")
     # Rewrite config with changed_queries_only: false.
-    config_path = root / "planguard.yml"
+    config_path = root / "traceimpact.yml"
     config_path.write_text(
         config_path.read_text(encoding="utf-8").replace("changed_queries_only: true", "changed_queries_only: false"),
         encoding="utf-8",

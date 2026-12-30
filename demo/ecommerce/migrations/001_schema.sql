@@ -1,7 +1,7 @@
--- PlanGuard e-commerce demo: base schema.
+-- TraceImpact e-commerce demo: base schema.
 --
 -- Six related tables with foreign keys and a realistic mix of useful and
--- intentionally missing indexes. Query the generated planguard.yml or the
+-- intentionally missing indexes. Query the generated traceimpact.yml or the
 -- demo README for which indexes are deliberately absent in 001.
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;

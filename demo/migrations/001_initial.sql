@@ -1,5 +1,5 @@
--- PlanGuard demo e-commerce schema — initial migration.
--- Some indexes are intentionally missing so PlanGuard has something to find.
+-- TraceImpact demo e-commerce schema — initial migration.
+-- Some indexes are intentionally missing so TraceImpact has something to find.
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 

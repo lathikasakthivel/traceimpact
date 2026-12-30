@@ -4,13 +4,13 @@
 Prerequisites (see README, "Runtime intelligence demo"):
 
     python scripts/setup_demo_db.py --recreate --orders 1000
-    $env:DEMO_DATABASE_URL = "postgresql://postgres@localhost:5432/planguard_ecommerce_demo"
+    $env:DEMO_DATABASE_URL = "postgresql://postgres@localhost:5432/traceimpact_ecommerce_demo"
 
 Then from ``demo/ecommerce/``:
 
     python scripts/runtime_demo.py --requests 5
 
-The script attaches PlanGuard's opt-in SQLAlchemy instrumentation to the demo
+The script attaches TraceImpact's opt-in SQLAlchemy instrumentation to the demo
 engine, records request-scoped captures for
 ``ORMRepository.customer_orders_n_plus_one`` (before) and
 ``ORMRepository.customer_orders_batched`` (after), writes privacy-preserving
@@ -38,7 +38,7 @@ if str(ROOT) not in sys.path:
 from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
-from planguard.runtime import (  # noqa: E402
+from traceimpact.runtime import (  # noqa: E402
     RuntimeRecorder,
     analyze_capture,
     compare_captures,
@@ -126,9 +126,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--dsn",
         default=os.environ.get("DEMO_DATABASE_URL")
-        or os.environ.get("PLANGUARD_DATABASE_URL")
+        or os.environ.get("TRACEIMPACT_DATABASE_URL")
         or os.environ.get("DATABASE_URL"),
-        help="Standalone demo database DSN (or DEMO_DATABASE_URL / PLANGUARD_DATABASE_URL).",
+        help="Standalone demo database DSN (or DEMO_DATABASE_URL / TRACEIMPACT_DATABASE_URL).",
     )
     parser.add_argument("--customer-id", type=int, default=None, help="Customer to exercise (default: deterministic top customer).")
     parser.add_argument("--requests", type=int, default=5, help="Requests per capture (default: 5; >= 3 for timing comparison).")
@@ -140,7 +140,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
     if not args.dsn:
-        parser.error("No DSN: pass --dsn or set DEMO_DATABASE_URL / PLANGUARD_DATABASE_URL.")
+        parser.error("No DSN: pass --dsn or set DEMO_DATABASE_URL / TRACEIMPACT_DATABASE_URL.")
     if args.requests < 1:
         parser.error("--requests must be >= 1")
 
@@ -245,8 +245,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     print("structural check: PASS (N+1 candidates removed and queries/request reduced)")
     print(
-        "next: planguard runtime analyze "
-        f"{before_path} --format json; planguard runtime compare {before_path} {after_path}"
+        "next: traceimpact runtime analyze "
+        f"{before_path} --format json; traceimpact runtime compare {before_path} {after_path}"
     )
     if args.fail_on_non_improvement and report.verdict != "improved":
         return 10

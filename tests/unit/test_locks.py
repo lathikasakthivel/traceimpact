@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from planguard.impact.locks import analyze_lock_risks, probe_ddl_lock_contention
-from planguard.models.impact import LockRisk
+from traceimpact.impact.locks import analyze_lock_risks, probe_ddl_lock_contention
+from traceimpact.models.impact import LockRisk
 
 
 @pytest.mark.parametrize(

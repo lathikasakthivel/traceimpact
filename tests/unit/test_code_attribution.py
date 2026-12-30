@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import textwrap
 
-from planguard.code_attribution.extractor import (
+from traceimpact.code_attribution.extractor import (
     _call_name,
     _camel_to_snake,
     _looks_like_sql,
@@ -12,7 +12,7 @@ from planguard.code_attribution.extractor import (
     extract_queries_from_source,
     extract_queries_from_tree,
 )
-from planguard.code_attribution.mapper import (
+from traceimpact.code_attribution.mapper import (
     attribute_changes,
     extract_code_queries,
     map_queries_to_code,
@@ -20,8 +20,8 @@ from planguard.code_attribution.mapper import (
     strip_qid,
     tag_sql,
 )
-from planguard.sql.parser import fingerprint_sql
-from planguard.sql.query_files import parse_query_text
+from traceimpact.sql.parser import fingerprint_sql
+from traceimpact.sql.query_files import parse_query_text
 
 
 SAMPLE = textwrap.dedent(
@@ -35,7 +35,7 @@ SAMPLE = textwrap.dedent(
         def order_history(self, conn, customer_id):
             return conn.execute(
                 """
-                /* planguard:qid=order_history */
+                /* traceimpact:qid=order_history */
                 SELECT o.id, o.total
                 FROM orders o
                 WHERE o.customer_id = :customer_id
@@ -123,7 +123,7 @@ def test_nearby_qid_comment_is_attached():
     source = textwrap.dedent(
         """
         def f(conn):
-            # planguard:qid=nearby_q
+            # traceimpact:qid=nearby_q
             return conn.execute("SELECT id FROM orders WHERE status = 'paid'")
         """
     )
@@ -199,14 +199,14 @@ class TestMapper:
     def test_tag_sql_and_strip_qid(self):
         sql = "SELECT id FROM orders WHERE id = 1"
         tagged = tag_sql(sql, "order_history")
-        assert tagged == "/* planguard:qid=order_history */\nSELECT id FROM orders WHERE id = 1"
+        assert tagged == "/* traceimpact:qid=order_history */\nSELECT id FROM orders WHERE id = 1"
         assert strip_qid(tagged).strip() == sql
-        assert tag_sql(tagged, "other") == "/* planguard:qid=other */\nSELECT id FROM orders WHERE id = 1"
+        assert tag_sql(tagged, "other") == "/* traceimpact:qid=other */\nSELECT id FROM orders WHERE id = 1"
 
     def test_tag_sql_keeps_leading_line_comments(self):
         sql = "-- name: q\nSELECT 1"
         tagged = tag_sql(sql, "q")
-        assert tagged == "-- name: q\n/* planguard:qid=q */\nSELECT 1"
+        assert tagged == "-- name: q\n/* traceimpact:qid=q */\nSELECT 1"
         assert strip_qid(tagged) == "-- name: q\nSELECT 1"
 
     def test_tag_sql_rejects_invalid_ids(self):

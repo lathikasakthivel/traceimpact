@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from planguard.analysis.statistics import latency_stats
-from planguard.errors import StorageError
-from planguard.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
-from planguard.models.regression import ComparisonReport
-from planguard.storage.ids import baseline_from_metrics, compute_baseline_id
-from planguard.storage.sqlite_store import SQLiteStore, open_store
+from traceimpact.analysis.statistics import latency_stats
+from traceimpact.errors import StorageError
+from traceimpact.models.benchmark import BenchmarkRun, BufferStats, QueryMetrics
+from traceimpact.models.regression import ComparisonReport
+from traceimpact.storage.ids import baseline_from_metrics, compute_baseline_id
+from traceimpact.storage.sqlite_store import SQLiteStore, open_store
 
 
 def make_metrics(query_id: str, p95_values: list[float], *, fingerprint: str = "fp1", plan=None, error=None) -> QueryMetrics:
@@ -130,12 +130,12 @@ class TestBaselineIds:
 class TestSQLiteStore:
     @pytest.fixture
     def store(self, tmp_path):
-        s = open_store(tmp_path / "meta" / "planguard.db")
+        s = open_store(tmp_path / "meta" / "traceimpact.db")
         yield s
         s.close()
 
     def test_creates_database_file(self, tmp_path):
-        path = tmp_path / "nested" / "dir" / "planguard.db"
+        path = tmp_path / "nested" / "dir" / "traceimpact.db"
         s = open_store(path)
         s.close()
         assert path.is_file()

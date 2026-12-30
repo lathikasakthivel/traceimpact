@@ -1,4 +1,4 @@
--- PlanGuard demo workload: an e-commerce schema with deliberately imperfect queries.
+-- TraceImpact demo workload: an e-commerce schema with deliberately imperfect queries.
 -- Directives: -- name:, -- description:, -- params: key=v1,v2, -- tag: key=value
 
 -- name: order_history

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from planguard.models.runtime import (
+from traceimpact.models.runtime import (
     QueryEvent,
     RuntimeCapture,
     RuntimeCaptureMetadata,
     RuntimeRequest,
 )
-from planguard.runtime.compare import compare_captures
+from traceimpact.runtime.compare import compare_captures
 
 SQL = "SELECT * FROM order_items WHERE order_id = %s"
 

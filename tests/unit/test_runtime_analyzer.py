@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from planguard.models.runtime import (
+from traceimpact.models.runtime import (
     EndpointSummary,
     QueryEndpointUsage,
     QueryEvent,
@@ -18,8 +18,8 @@ from planguard.models.runtime import (
     RuntimeSource,
     operation_label,
 )
-from planguard.runtime.analyzer import analyze_capture
-from planguard.runtime.recorder import RuntimeRecorder
+from traceimpact.runtime.analyzer import analyze_capture
+from traceimpact.runtime.recorder import RuntimeRecorder
 
 SQL = "SELECT * FROM orders WHERE customer_id = %s"
 SHAPE = SQL

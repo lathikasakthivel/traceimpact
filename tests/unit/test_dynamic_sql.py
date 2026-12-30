@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from planguard.config import Config
-from planguard.impact.analyzer import analyze_impact
-from planguard.impact.catalog import (
+from traceimpact.config import Config
+from traceimpact.impact.analyzer import analyze_impact
+from traceimpact.impact.catalog import (
     build_catalog,
     parse_migration_text,
     parse_migration_text_with_notes,
 )
-from planguard.impact.dynamic import analyze_dynamic_sql, extract_dynamic_ddl, mask_literals
-from planguard.models.query import Query
-from planguard.sql.parser import fingerprint_sql
+from traceimpact.impact.dynamic import analyze_dynamic_sql, extract_dynamic_ddl, mask_literals
+from traceimpact.models.query import Query
+from traceimpact.sql.parser import fingerprint_sql
 
 
 def test_mask_literals_preserves_offsets_and_newlines():

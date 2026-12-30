@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from urllib import error as urlerror
 
-from planguard.ci import SUMMARY_MARKER, get_provider
-from planguard.ci.context import PrContext, detect_pr_context
-from planguard.ci.gitlab import GitLabProvider
-from planguard.ci.http import default_transport, error_detail
-from planguard.ci.provider import LocalProvider
-from planguard.config import Config
+from traceimpact.ci import SUMMARY_MARKER, get_provider
+from traceimpact.ci.context import PrContext, detect_pr_context
+from traceimpact.ci.gitlab import GitLabProvider
+from traceimpact.ci.http import default_transport, error_detail
+from traceimpact.ci.provider import LocalProvider
+from traceimpact.config import Config
 
 
 def _config(tmp_path, **ci) -> Config:
@@ -66,15 +66,15 @@ def test_gitlab_context_token_sources_and_auto_fallback(tmp_path):
     no_token = detect_pr_context(_config(tmp_path), env=base, cwd=tmp_path)
     assert no_token.provider == "local"
     assert no_token.head_sha is None
-    assert any("PLANGUARD_GITLAB_TOKEN" in note for note in no_token.notes)
+    assert any("TRACEIMPACT_GITLAB_TOKEN" in note for note in no_token.notes)
 
-    planguard_token = detect_pr_context(
+    traceimpact_token = detect_pr_context(
         _config(tmp_path),
-        env={**base, "PLANGUARD_GITLAB_TOKEN": "pl-token", "GL_TOKEN": "gl-token"},
+        env={**base, "TRACEIMPACT_GITLAB_TOKEN": "pl-token", "GL_TOKEN": "gl-token"},
         cwd=tmp_path,
     )
-    assert planguard_token.provider == "gitlab"
-    assert planguard_token.token == "pl-token"
+    assert traceimpact_token.provider == "gitlab"
+    assert traceimpact_token.token == "pl-token"
 
     gl_token = detect_pr_context(
         _config(tmp_path), env={**base, "GL_TOKEN": "gl-token"}, cwd=tmp_path
@@ -86,7 +86,7 @@ def test_gitlab_context_token_sources_and_auto_fallback(tmp_path):
         _config(tmp_path),
         env={
             **base,
-            "PLANGUARD_GITLAB_TOKEN": "tok",
+            "TRACEIMPACT_GITLAB_TOKEN": "tok",
             "CI_COMMIT_REF_NAME": "main",
             "CI_COMMIT_SHA": "abc",
         },
@@ -100,7 +100,7 @@ def test_gitlab_context_token_sources_and_auto_fallback(tmp_path):
     # Invalid MR IID is ignored.
     invalid = detect_pr_context(
         _config(tmp_path),
-        env={**base, "PLANGUARD_GITLAB_TOKEN": "tok", "CI_MERGE_REQUEST_IID": "not-a-number"},
+        env={**base, "TRACEIMPACT_GITLAB_TOKEN": "tok", "CI_MERGE_REQUEST_IID": "not-a-number"},
         cwd=tmp_path,
     )
     assert invalid.pr_number is None
@@ -114,7 +114,7 @@ def test_gitlab_config_forces_provider_and_github_env_wins(tmp_path):
 
     local = detect_pr_context(
         _config(tmp_path, provider="local"),
-        env={"GITLAB_CI": "true", "PLANGUARD_GITLAB_TOKEN": "tok"},
+        env={"GITLAB_CI": "true", "TRACEIMPACT_GITLAB_TOKEN": "tok"},
         cwd=tmp_path,
     )
     assert local.provider == "local"
@@ -177,7 +177,7 @@ def test_gitlab_provider_publishes_commit_status(tmp_path):
     recorder = _Recorder([(201, {"id": 9, "target_url": "https://gitlab.example/pipelines/1"})])
     provider = GitLabProvider(_gitlab_context(), _config(tmp_path), request=recorder)
     result = provider.publish_check(
-        name="PlanGuard",
+        name="TraceImpact",
         head_sha="abc123",
         conclusion="success",
         title="All checks passed",
@@ -198,7 +198,7 @@ def test_gitlab_provider_publishes_commit_status(tmp_path):
     assert call["headers"]["PRIVATE-TOKEN"] == "glpat-token"
     assert call["payload"] == {
         "state": "success",
-        "name": "PlanGuard",
+        "name": "TraceImpact",
         "description": "All checks passed",
         "target_url": "https://example.test/report",
     }
@@ -208,7 +208,7 @@ def test_gitlab_provider_maps_non_success_state_and_long_description(tmp_path):
     recorder = _Recorder([(200, {"id": 10}), (200, {"id": 11})])
     provider = GitLabProvider(_gitlab_context(), _config(tmp_path), request=recorder)
     provider.publish_check(
-        name="PlanGuard",
+        name="TraceImpact",
         head_sha="abc123",
         conclusion="failure",
         title="x" * 400,
@@ -220,7 +220,7 @@ def test_gitlab_provider_maps_non_success_state_and_long_description(tmp_path):
     assert payload["description"].endswith("...")
 
     warning = provider.publish_check(
-        name="PlanGuard",
+        name="TraceImpact",
         head_sha="abc123",
         conclusion="warning",  # only "success" maps to success
         title="warn",
@@ -399,7 +399,7 @@ def test_default_transport_success_and_request_encoding(monkeypatch):
         captured["timeout"] = timeout
         return _FakeResponse(b'{"id": 5}')
 
-    monkeypatch.setattr("planguard.ci.http._open_url", fake_urlopen)
+    monkeypatch.setattr("traceimpact.ci.http._open_url", fake_urlopen)
     status, body = default_transport(
         "POST",
         "https://gitlab.example/api/v4/projects/1/statuses/abc",
@@ -417,13 +417,13 @@ def test_default_transport_success_and_request_encoding(monkeypatch):
 
 def test_default_transport_empty_body_and_non_dict_payload(monkeypatch):
     monkeypatch.setattr(
-        "planguard.ci.http._open_url",
+        "traceimpact.ci.http._open_url",
         lambda request, timeout=None: _FakeResponse(b""),
     )
     assert default_transport("PUT", "https://example.test/x", {}, None) == (200, {})
 
     monkeypatch.setattr(
-        "planguard.ci.http._open_url",
+        "traceimpact.ci.http._open_url",
         lambda request, timeout=None: _FakeResponse(b"[1, 2]"),
     )
     status, body = default_transport("GET", "https://example.test/x", {}, None)
@@ -441,7 +441,7 @@ def test_default_transport_http_error_and_network_error(monkeypatch):
             fp=_FakeResponse(b'{"message": "Validation Failed"}'),
         )
 
-    monkeypatch.setattr("planguard.ci.http._open_url", http_error)
+    monkeypatch.setattr("traceimpact.ci.http._open_url", http_error)
     assert default_transport("POST", "https://example.test/x", {}, {}) == (
         422,
         {"message": "Validation Failed"},
@@ -452,7 +452,7 @@ def test_default_transport_http_error_and_network_error(monkeypatch):
             "https://example.test/x", 502, "Bad Gateway", hdrs=None, fp=_FakeResponse(b"<html>bad</html>")
         )
 
-    monkeypatch.setattr("planguard.ci.http._open_url", html_error)
+    monkeypatch.setattr("traceimpact.ci.http._open_url", html_error)
     status, body = default_transport("GET", "https://example.test/x", {}, None)
     assert status == 502
     assert body == {"message": "<html>bad</html>"}
@@ -460,7 +460,7 @@ def test_default_transport_http_error_and_network_error(monkeypatch):
     def network_error(request, timeout=None):
         raise urlerror.URLError("timed out")
 
-    monkeypatch.setattr("planguard.ci.http._open_url", network_error)
+    monkeypatch.setattr("traceimpact.ci.http._open_url", network_error)
     status, body = default_transport("GET", "https://example.test/x", {}, None)
     assert status == 0
     assert "timed out" in body["message"]
@@ -479,7 +479,7 @@ def test_redirect_handler_refuses_cross_origin_and_downgrade():
     import pytest
     from urllib import request as urlrequest
 
-    from planguard.ci.http import _SameOriginRedirectHandler
+    from traceimpact.ci.http import _SameOriginRedirectHandler
 
     handler = _SameOriginRedirectHandler()
     req = urlrequest.Request(

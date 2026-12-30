@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from planguard.runtime.integrations import (
+from traceimpact.runtime.integrations import (
     ASGIRuntimeMiddleware,
     InstrumentedConnection,
     InstrumentedCursor,
@@ -20,7 +20,7 @@ from planguard.runtime.integrations import (
     instrument_connection,
     instrument_sqlalchemy,
 )
-from planguard.runtime.recorder import RuntimeRecorder
+from traceimpact.runtime.recorder import RuntimeRecorder
 
 _MISSING = object()
 
@@ -314,7 +314,7 @@ def test_sqlalchemy_listeners_record_nested_queries_and_unsubscribe(fake_sqlalch
             None,
             True,
         )
-        assert len(new_connection.info["planguard_exec_stack"]) == 2
+        assert len(new_connection.info["traceimpact_exec_stack"]) == 2
         fake_sqlalchemy_event.fire(
             "after_cursor_execute",
             new_connection,
@@ -333,7 +333,7 @@ def test_sqlalchemy_listeners_record_nested_queries_and_unsubscribe(fake_sqlalch
             None,
             False,
         )
-    assert new_connection.info["planguard_exec_stack"] == []
+    assert new_connection.info["traceimpact_exec_stack"] == []
     capture = recorder.finish()
     queries = capture.requests[0].queries
     # Inner execution completes first, so its event is observed first (LIFO).

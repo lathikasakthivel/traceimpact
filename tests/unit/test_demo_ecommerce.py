@@ -4,23 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from planguard.cli.helpers import resolve_queries
-from planguard.code_attribution.extractor import extract_queries_from_file
-from planguard.code_attribution.mapper import map_queries_to_code
-from planguard.config import load_config
-from planguard.impact.catalog import (
+from traceimpact.cli.helpers import resolve_queries
+from traceimpact.code_attribution.extractor import extract_queries_from_file
+from traceimpact.code_attribution.mapper import map_queries_to_code
+from traceimpact.config import load_config
+from traceimpact.impact.catalog import (
     build_catalog,
     migration_sources_from_paths,
     parse_migration_text_with_notes,
 )
-from planguard.impact.drift import compare_catalogs
+from traceimpact.impact.drift import compare_catalogs
 
 _DEMO = Path(__file__).resolve().parents[2] / "demo" / "ecommerce"
 
 
 def test_demo_configs_load_and_expose_the_same_workload():
-    healthy = load_config(str(_DEMO / "planguard.yml"))
-    regression = load_config(str(_DEMO / "planguard-regression.yml"))
+    healthy = load_config(str(_DEMO / "traceimpact.yml"))
+    regression = load_config(str(_DEMO / "traceimpact-regression.yml"))
     assert healthy.project == regression.project == "demo-ecommerce-app"
     assert healthy.benchmarks.migrations_dir == "migrations"
     assert "003_fix.sql" in list(regression.benchmarks.migrations_exclude)
@@ -81,7 +81,7 @@ def test_demo_migrations_parse_and_model_relevant_schema_objects():
 
 
 def test_demo_repository_extracts_raw_and_orm_queries_and_maps_all_queries():
-    config = load_config(str(_DEMO / "planguard.yml"))
+    config = load_config(str(_DEMO / "traceimpact.yml"))
     queries = resolve_queries(config)
     extracted = extract_queries_from_file(_DEMO / "repository.py")
     kinds = {item.kind for item in extracted}

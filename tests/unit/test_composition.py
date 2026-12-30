@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from planguard.impact.composition import (
+from traceimpact.impact.composition import (
     compose_fix_candidates,
     compose_fix_sqls,
     find_candidate,
 )
-from planguard.models.impact import FixCandidate
+from traceimpact.models.impact import FixCandidate
 
 
 def test_exact_duplicate_index_is_removed_with_warning():

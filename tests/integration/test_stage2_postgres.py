@@ -19,20 +19,22 @@ import pytest
 from click.testing import CliRunner
 from psycopg2 import sql as pg_sql
 
-from planguard.benchmark.isolation import replace_database_in_dsn
-from planguard.benchmark.orchestrator import run_benchmark
-from planguard.cli.helpers import resolve_queries
-from planguard.cli.main import cli
-from planguard.config import load_config
-from planguard.impact import analyze_impact
-from planguard.impact.verify import verify_fix
-from planguard.storage.ids import baseline_from_metrics
-from planguard.storage.sqlite_store import SQLiteStore
+from traceimpact.benchmark.isolation import replace_database_in_dsn
+from traceimpact.benchmark.orchestrator import run_benchmark
+from traceimpact.cli.helpers import resolve_queries
+from traceimpact.cli.main import cli
+from traceimpact.config import load_config
+from traceimpact.impact import analyze_impact
+from traceimpact.impact.verify import verify_fix
+from traceimpact.storage.ids import baseline_from_metrics
+from traceimpact.storage.sqlite_store import SQLiteStore
 
 pytestmark = pytest.mark.integration
 
-MAINTENANCE_DSN = os.environ.get(
-    "PLANGUARD_TEST_DATABASE_URL", "postgresql://postgres@localhost:5432/postgres"
+MAINTENANCE_DSN = (
+    os.environ.get("TRACEIMPACT_TEST_DATABASE_URL")
+    or os.environ.get("PLANGUARD_TEST_DATABASE_URL")
+    or "postgresql://postgres@localhost:5432/postgres"
 )
 
 SCHEMA_001 = """
@@ -95,7 +97,7 @@ def pg_dsn() -> str:
 
 @pytest.fixture
 def isolated_db(pg_dsn):
-    name = f"planguard_s2_{uuid.uuid4().hex[:10]}"
+    name = f"traceimpact_s2_{uuid.uuid4().hex[:10]}"
     admin = _connect(pg_dsn)
     admin.autocommit = True
     with admin.cursor() as cur:
@@ -137,7 +139,7 @@ def _write_project(root: Path, dsn: str, *, iterations: int = 8, warmup: int = 2
             "  statement_timeout_ms: 30000\n"
             "metadata:\n"
             "  store: sqlite\n"
-            "  path: .planguard/planguard.db\n"
+            "  path: .traceimpact/traceimpact.db\n"
             "benchmarks:\n"
             f"  iterations: {iterations}\n"
             f"  warmup: {warmup}\n"
@@ -165,18 +167,18 @@ def _write_project(root: Path, dsn: str, *, iterations: int = 8, warmup: int = 2
             "  markdown_report: reports/check.md\n"
         )
 
-    (root / "planguard-base.yml").write_text(config_text("migrations_base"), encoding="utf-8")
-    (root / "planguard-head.yml").write_text(config_text("migrations_head"), encoding="utf-8")
+    (root / "traceimpact-base.yml").write_text(config_text("migrations_base"), encoding="utf-8")
+    (root / "traceimpact-head.yml").write_text(config_text("migrations_head"), encoding="utf-8")
 
 
 def _capture_baseline(root: Path) -> SQLiteStore:
-    base_config = load_config(str(root / "planguard-base.yml"))
+    base_config = load_config(str(root / "traceimpact-base.yml"))
     queries = resolve_queries(base_config)
     runs = run_benchmark(base_config, queries)
     run = runs[0]
     assert all(q.error is None for q in run.queries), [q.error for q in run.queries]
     assert run.queries[0].buffers.total_reads < 1000  # index scan on the composite index
-    store = SQLiteStore(root / ".planguard" / "planguard.db")
+    store = SQLiteStore(root / ".traceimpact" / "traceimpact.db")
     store.save_run(run)
     for metrics in run.queries:
         store.save_baseline(baseline_from_metrics(metrics, run), label="main")
@@ -188,7 +190,7 @@ def test_impact_analysis_verify_candidate_and_check_cli(tmp_path, isolated_db):
     _write_project(root, isolated_db)
     store = _capture_baseline(root)
     try:
-        head_config = load_config(str(root / "planguard-head.yml"))
+        head_config = load_config(str(root / "traceimpact-head.yml"))
         queries = resolve_queries(head_config)
         assert [q.id for q in queries] == ["orders_by_status"]
 
@@ -261,7 +263,7 @@ def test_impact_analysis_verify_candidate_and_check_cli(tmp_path, isolated_db):
             [
                 "verify",
                 "--config",
-                str(root / "planguard-head.yml"),
+                str(root / "traceimpact-head.yml"),
                 "--file",
                 str(root / "fix.sql"),
                 "--format",
@@ -282,7 +284,7 @@ def test_impact_analysis_verify_candidate_and_check_cli(tmp_path, isolated_db):
             head_migration = root / "migrations_head" / "002_regression.sql"
             content = head_migration.read_text(encoding="utf-8")
             head_migration.unlink()
-            (root / ".gitignore").write_text(".planguard/\nreports/\n", encoding="utf-8")
+            (root / ".gitignore").write_text(".traceimpact/\nreports/\n", encoding="utf-8")
             git = lambda *args: subprocess.run(  # noqa: E731
                 ["git", *args], cwd=root, check=True, capture_output=True, text=True
             )
@@ -299,7 +301,7 @@ def test_impact_analysis_verify_candidate_and_check_cli(tmp_path, isolated_db):
                 [
                     "check",
                     "--config",
-                    str(root / "planguard-head.yml"),
+                    str(root / "traceimpact-head.yml"),
                     "--format",
                     "json",
                     "--no-publish",
@@ -351,7 +353,7 @@ def test_verify_external_index_fix_is_reversible(tmp_path, isolated_db):
         f"  url: {isolated_db}\n"
         "  adapter: postgres\n"
         "metadata:\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         "  iterations: 6\n"
         "  warmup: 1\n"
@@ -368,7 +370,7 @@ def test_verify_external_index_fix_is_reversible(tmp_path, isolated_db):
     queries = resolve_queries(config)
 
     # Without --allow-external the non-isolated target is refused.
-    from planguard.errors import IsolationError
+    from traceimpact.errors import IsolationError
 
     with pytest.raises(IsolationError):
         verify_fix(config, queries, fix_sql=FIX_003, persist=False)

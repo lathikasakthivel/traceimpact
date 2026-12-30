@@ -14,31 +14,31 @@ from pathlib import Path
 
 import pytest
 
-from planguard.adapters.base import DatabaseAdapter, ExecutionMeasurement, RelationStats
-from planguard.benchmark.executor import (
+from traceimpact.adapters.base import DatabaseAdapter, ExecutionMeasurement, RelationStats
+from traceimpact.benchmark.executor import (
     ExecutorOptions,
     benchmark_query,
     bind_sql,
     summarize_latencies,
 )
-from planguard.benchmark.isolation import IsolationInfo
-from planguard.benchmark.orchestrator import (
+from traceimpact.benchmark.isolation import IsolationInfo
+from traceimpact.benchmark.orchestrator import (
     QueryEntry,
     expand_queries,
     run_benchmark,
     run_benchmark_on_adapter,
 )
-from planguard.benchmark.seeding import apply_migrations, apply_seed, migration_files
-from planguard.benchmark.write_cost import (
+from traceimpact.benchmark.seeding import apply_migrations, apply_seed, migration_files
+from traceimpact.benchmark.write_cost import (
     apply_heuristic_write_cost,
     estimate_storage_mb,
     summarise_write_cost,
 )
-from planguard.config import Config
-from planguard.errors import BenchmarkError
-from planguard.adapters.postgres.plan_parser import parse_explain_json
-from planguard.models.index import ExistingIndex, IndexRecommendation
-from planguard.sql.query_files import parse_query_text
+from traceimpact.config import Config
+from traceimpact.errors import BenchmarkError
+from traceimpact.adapters.postgres.plan_parser import parse_explain_json
+from traceimpact.models.index import ExistingIndex, IndexRecommendation
+from traceimpact.sql.query_files import parse_query_text
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -322,7 +322,7 @@ class TestOrchestratorOnAdapter:
                 raise RuntimeError("unexpected driver failure")
             return real(adapter_, query, params, **kwargs)
 
-        monkeypatch.setattr("planguard.benchmark.orchestrator.benchmark_query", flaky)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.benchmark_query", flaky)
         config = Config(benchmarks={"iterations": 1, "warmup": 0})
         queries = parse_query_text("-- name: a\nSELECT 1;\n-- name: b\nSELECT 2;")
 
@@ -392,8 +392,8 @@ class TestSeeding:
         script = tmp_path / "seed.py"
         script.write_text(
             "import os, sys\n"
-            "assert os.environ['PLANGUARD_DATABASE_URL'] == 'postgresql://fake/db'\n"
-            "assert os.environ['PLANGUARD_DATASET_SIZE'] == '1234'\n"
+            "assert os.environ['TRACEIMPACT_DATABASE_URL'] == 'postgresql://fake/db'\n"
+            "assert os.environ['TRACEIMPACT_DATASET_SIZE'] == '1234'\n"
             "sys.exit(0)\n",
             encoding="utf-8",
         )
@@ -453,7 +453,7 @@ class TestRunBenchmarkSafety:
     def test_non_isolated_target_is_never_migrated_or_seeded_by_default(self, tmp_path, monkeypatch):
         config = self._setup(tmp_path)
         adapter = FakeAdapter()
-        monkeypatch.setattr("planguard.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
 
         runs = run_benchmark(config, [make_query()], dsn_override="postgresql://fake/target", use_isolation=False)
 
@@ -465,7 +465,7 @@ class TestRunBenchmarkSafety:
     def test_setup_target_true_allows_migrations_and_seeding_on_target(self, tmp_path, monkeypatch):
         config = self._setup(tmp_path, setup_target=True)
         adapter = FakeAdapter()
-        monkeypatch.setattr("planguard.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
 
         run_benchmark(config, [make_query()], dsn_override="postgresql://fake/target", use_isolation=False)
 
@@ -474,7 +474,7 @@ class TestRunBenchmarkSafety:
     def test_explicit_setup_target_argument_overrides_config(self, tmp_path, monkeypatch):
         config = self._setup(tmp_path)  # setup_target False in config
         adapter = FakeAdapter()
-        monkeypatch.setattr("planguard.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
 
         run_benchmark(
             config,
@@ -489,8 +489,8 @@ class TestRunBenchmarkSafety:
         config = self._setup(tmp_path, dataset_sizes=[1000])
         adapter = FakeAdapter(dsn="postgresql://fake/isolated")
         isolation = _FakeIsolation()
-        monkeypatch.setattr("planguard.benchmark.orchestrator.create_isolation", lambda cfg, dsn: isolation)
-        monkeypatch.setattr("planguard.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_isolation", lambda cfg, dsn: isolation)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
 
         runs = run_benchmark(config, [make_query()], dsn_override="postgresql://fake/target", use_isolation=True)
 
@@ -502,8 +502,8 @@ class TestRunBenchmarkSafety:
     def test_multiple_dataset_sizes_reset_schema_between_runs(self, tmp_path, monkeypatch):
         config = self._setup(tmp_path, dataset_sizes=[100, 200])
         adapter = FakeAdapter()
-        monkeypatch.setattr("planguard.benchmark.orchestrator.create_isolation", lambda cfg, dsn: _FakeIsolation())
-        monkeypatch.setattr("planguard.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_isolation", lambda cfg, dsn: _FakeIsolation())
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
 
         runs = run_benchmark(config, [make_query()], dsn_override="postgresql://fake/target", use_isolation=True)
 
@@ -518,7 +518,7 @@ class TestRunBenchmarkSafety:
         ]
 
     def test_missing_database_url_raises_configuration_error(self, monkeypatch):
-        monkeypatch.delenv("PLANGUARD_DATABASE_URL", raising=False)
+        monkeypatch.delenv("TRACEIMPACT_DATABASE_URL", raising=False)
         monkeypatch.delenv("DATABASE_URL", raising=False)
         with pytest.raises(Exception, match="No database URL configured"):
             run_benchmark(Config(), [make_query()])
@@ -557,7 +557,7 @@ class TestWriteCost:
         assert single.write_overhead_pct == 100.0
 
     def test_replayable_entries_filters_parameters_ddl_and_session_statements(self):
-        from planguard.benchmark.workload import WorkloadEntry, replayable_entries
+        from traceimpact.benchmark.workload import WorkloadEntry, replayable_entries
 
         entries = [
             WorkloadEntry(query="SELECT count(*) FROM orders WHERE customer_id = $1"),

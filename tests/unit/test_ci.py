@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from planguard.ci import (
+from traceimpact.ci import (
     SUMMARY_MARKER,
     build_pr_summary,
     check_conclusion,
@@ -12,12 +12,12 @@ from planguard.ci import (
     detect_pr_context,
     get_provider,
 )
-from planguard.ci.context import PrContext
-from planguard.ci.github import GitHubProvider
-from planguard.ci.provider import LocalProvider, NoopProvider
-from planguard.config import Config
-from planguard.impact.selection import ChangeSelection
-from planguard.models.impact import (
+from traceimpact.ci.context import PrContext
+from traceimpact.ci.github import GitHubProvider
+from traceimpact.ci.provider import LocalProvider, NoopProvider
+from traceimpact.config import Config
+from traceimpact.impact.selection import ChangeSelection
+from traceimpact.models.impact import (
     FixCandidate,
     ImpactChange,
     ImpactRecord,
@@ -25,7 +25,7 @@ from planguard.models.impact import (
     SourceReference,
     VerificationResult,
 )
-from planguard.models.regression import ComparisonReport, Diagnosis, RegressionFinding
+from traceimpact.models.regression import ComparisonReport, Diagnosis, RegressionFinding
 
 
 def _config(tmp_path, **ci) -> Config:
@@ -46,10 +46,10 @@ def test_detect_local_context_without_ci_environment(tmp_path, monkeypatch):
         "GITHUB_EVENT_NAME",
         "GITHUB_TOKEN",
         "GH_TOKEN",
-        "PLANGUARD_PR_NUMBER",
-        "PLANGUARD_BASE_REF",
-        "PLANGUARD_REPOSITORY",
-        "PLANGUARD_GITHUB_TOKEN",
+        "TRACEIMPACT_PR_NUMBER",
+        "TRACEIMPACT_BASE_REF",
+        "TRACEIMPACT_REPOSITORY",
+        "TRACEIMPACT_GITHUB_TOKEN",
         "GITHUB_SHA",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -156,11 +156,11 @@ def test_detect_context_provider_config_overrides(tmp_path):
 
 def test_detect_context_simulated_pr_overrides(tmp_path):
     env = {
-        "PLANGUARD_PR_NUMBER": "7",
-        "PLANGUARD_BASE_REF": "main",
-        "PLANGUARD_HEAD_REF": "fix/index",
-        "PLANGUARD_REPOSITORY": "acme/shop",
-        "PLANGUARD_GITHUB_TOKEN": "local-token",
+        "TRACEIMPACT_PR_NUMBER": "7",
+        "TRACEIMPACT_BASE_REF": "main",
+        "TRACEIMPACT_HEAD_REF": "fix/index",
+        "TRACEIMPACT_REPOSITORY": "acme/shop",
+        "TRACEIMPACT_GITHUB_TOKEN": "local-token",
     }
     context = detect_pr_context(_config(tmp_path), env=env, cwd=tmp_path)
     assert context.pr_number == 7
@@ -172,7 +172,7 @@ def test_detect_context_simulated_pr_overrides(tmp_path):
     assert context.provider == "github"
 
     # Invalid numbers are ignored rather than raising.
-    bad = detect_pr_context(_config(tmp_path), env={"PLANGUARD_PR_NUMBER": "abc"}, cwd=tmp_path)
+    bad = detect_pr_context(_config(tmp_path), env={"TRACEIMPACT_PR_NUMBER": "abc"}, cwd=tmp_path)
     assert bad.pr_number is None
 
 
@@ -306,13 +306,13 @@ def test_build_pr_summary_full(tmp_path):
         impact=_sample_impact(),
         fail_on="warning",
         failing=True,
-        report_paths=[str(tmp_path / "reports" / "planguard-report.html")],
+        report_paths=[str(tmp_path / "reports" / "traceimpact-report.html")],
         verification=verification,
         extra_notes=["Note from context"],
     )
 
     assert summary.startswith(SUMMARY_MARKER)
-    assert "## PlanGuard performance check" in summary
+    assert "## TraceImpact performance check" in summary
     assert "Gate failed" in summary and "fail_on: warning" in summary
     assert "PR #42" in summary and "base `main`" in summary and "commit `abcdef1234`" in summary
     assert "baseline `main`" in summary
@@ -330,7 +330,7 @@ def test_build_pr_summary_full(tmp_path):
     assert "### Fix verification" in summary
     assert "partially_resolved" in summary
     assert "Write cost increased 4.0%." in summary
-    assert "planguard-report.html" in summary
+    assert "traceimpact-report.html" in summary
     assert "> Note from context" in summary
     assert "No telemetry was sent." in summary
     assert "isolated `scratch` mode" in summary
@@ -404,10 +404,10 @@ def test_check_title_and_conclusion():
     failing_pairs = [(object(), _sample_comparison())]
     assert check_conclusion(True) == "failure"
     assert check_conclusion(False) == "success"
-    assert check_title(failing_pairs, True, "warning") == "PlanGuard: 1 regression(s) exceed fail_on=warning"
-    assert check_title(failing_pairs, False, "critical") == "PlanGuard: 1 regression(s) below fail_on=critical threshold"
-    assert check_title([], False, "warning") == "PlanGuard: no regressions detected"
-    assert check_title(None, False, "warning") == "PlanGuard: no regressions detected"
+    assert check_title(failing_pairs, True, "warning") == "TraceImpact: 1 regression(s) exceed fail_on=warning"
+    assert check_title(failing_pairs, False, "critical") == "TraceImpact: 1 regression(s) below fail_on=critical threshold"
+    assert check_title([], False, "warning") == "TraceImpact: no regressions detected"
+    assert check_title(None, False, "warning") == "TraceImpact: no regressions detected"
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +450,7 @@ def test_github_provider_creates_check_run(tmp_path):
     )
     provider = GitHubProvider(_github_context(), _config(tmp_path), request=recorder)
     result = provider.publish_check(
-        name="PlanGuard",
+        name="TraceImpact",
         head_sha="deadbeef",
         conclusion="failure",
         title="1 regression",
@@ -466,7 +466,7 @@ def test_github_provider_creates_check_run(tmp_path):
 
     get_call, post_call = recorder.calls
     assert get_call["method"] == "GET"
-    assert get_call["url"] == "https://api.github.com/repos/acme/shop/commits/deadbeef/check-runs?check_name=PlanGuard&per_page=50"
+    assert get_call["url"] == "https://api.github.com/repos/acme/shop/commits/deadbeef/check-runs?check_name=TraceImpact&per_page=50"
     assert get_call["headers"]["Authorization"] == "Bearer test-token"
     assert get_call["headers"]["X-GitHub-Api-Version"] == "2022-11-28"
     assert get_call["headers"]["Accept"] == "application/vnd.github+json"
@@ -474,7 +474,7 @@ def test_github_provider_creates_check_run(tmp_path):
     assert post_call["method"] == "POST"
     assert post_call["url"] == "https://api.github.com/repos/acme/shop/check-runs"
     payload = post_call["payload"]
-    assert payload["name"] == "PlanGuard"
+    assert payload["name"] == "TraceImpact"
     assert payload["status"] == "completed"
     assert payload["conclusion"] == "failure"
     assert payload["head_sha"] == "deadbeef"
@@ -491,7 +491,7 @@ def test_github_provider_updates_existing_check_run(tmp_path):
                 {
                     "check_runs": [
                         {"id": 5, "name": "Other", "external_id": "impact123"},
-                        {"id": 77, "name": "PlanGuard", "external_id": "impact123"},
+                        {"id": 77, "name": "TraceImpact", "external_id": "impact123"},
                     ]
                 },
             ),
@@ -500,7 +500,7 @@ def test_github_provider_updates_existing_check_run(tmp_path):
     )
     provider = GitHubProvider(_github_context(), _config(tmp_path), request=recorder)
     result = provider.publish_check(
-        name="PlanGuard",
+        name="TraceImpact",
         head_sha="deadbeef",
         conclusion="success",
         title="ok",
@@ -518,17 +518,17 @@ def test_github_provider_updates_existing_check_run(tmp_path):
 def test_github_provider_skips_check_run_without_required_context(tmp_path):
     recorder = _Recorder([])
     provider = GitHubProvider(_github_context(token=None), _config(tmp_path), request=recorder)
-    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    result = provider.publish_check(name="TraceImpact", head_sha="sha", conclusion="success", title="t", summary="s")
     assert result.skipped is True and result.ok is False
     assert "token" in result.detail.lower()
 
     provider = GitHubProvider(_github_context(repository=None), _config(tmp_path), request=recorder)
-    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    result = provider.publish_check(name="TraceImpact", head_sha="sha", conclusion="success", title="t", summary="s")
     assert result.skipped is True
     assert "GITHUB_REPOSITORY" in result.detail
 
     provider = GitHubProvider(_github_context(), _config(tmp_path), request=recorder)
-    result = provider.publish_check(name="PlanGuard", head_sha=None, conclusion="success", title="t", summary="s")
+    result = provider.publish_check(name="TraceImpact", head_sha=None, conclusion="success", title="t", summary="s")
     assert result.skipped is True
     assert "SHA" in result.detail
     assert recorder.calls == []
@@ -537,13 +537,13 @@ def test_github_provider_skips_check_run_without_required_context(tmp_path):
 def test_github_provider_reports_api_error(tmp_path):
     recorder = _Recorder([(200, {"check_runs": []}), (422, {"message": "Validation Failed"})])
     provider = GitHubProvider(_github_context(), _config(tmp_path), request=recorder)
-    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    result = provider.publish_check(name="TraceImpact", head_sha="sha", conclusion="success", title="t", summary="s")
     assert result.ok is False and result.skipped is False
     assert result.detail == "HTTP 422: Validation Failed"
 
     network = _Recorder([(200, {"check_runs": []}), (0, {"message": "timed out"})])
     provider = GitHubProvider(_github_context(), _config(tmp_path), request=network)
-    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    result = provider.publish_check(name="TraceImpact", head_sha="sha", conclusion="success", title="t", summary="s")
     assert result.ok is False
     assert "network error: timed out" in result.detail
 
@@ -560,7 +560,7 @@ def test_github_provider_redacts_token_from_errors_and_rate_limit_responses(tmp_
         ]
     )
     provider = GitHubProvider(context, _config(tmp_path), request=echoed)
-    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    result = provider.publish_check(name="TraceImpact", head_sha="sha", conclusion="success", title="t", summary="s")
     assert result.ok is False and result.skipped is False
     assert "HTTP 429" in result.detail
     assert token not in result.detail
@@ -570,7 +570,7 @@ def test_github_provider_redacts_token_from_errors_and_rate_limit_responses(tmp_
         raise RuntimeError(f"proxy rejected Authorization: Bearer {token}")
 
     provider = GitHubProvider(context, _config(tmp_path), request=failing_transport)
-    result = provider.publish_check(name="PlanGuard", head_sha="sha", conclusion="success", title="t", summary="s")
+    result = provider.publish_check(name="TraceImpact", head_sha="sha", conclusion="success", title="t", summary="s")
     assert result.ok is False
     assert token not in result.detail
     assert "network error" in result.detail

@@ -1,5 +1,5 @@
 -- Fix migration: restore the regressed index and add the missing indexes
--- identified by PlanGuard's diagnostics and index advisor.
+-- identified by TraceImpact's diagnostics and index advisor.
 
 CREATE INDEX IF NOT EXISTS idx_orders_status_created_at ON orders (status, created_at DESC);
 DROP INDEX IF EXISTS idx_orders_status;

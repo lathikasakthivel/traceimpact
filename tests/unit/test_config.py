@@ -7,14 +7,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from planguard.config import (
+from traceimpact.config import (
     Config,
     default_config_yaml,
     expand_env,
     find_config_file,
     load_config,
 )
-from planguard.errors import ConfigurationError
+from traceimpact.errors import ConfigurationError
 
 
 def test_expand_env_handles_values_defaults_and_missing(monkeypatch):
@@ -30,7 +30,7 @@ def test_expand_env_handles_values_defaults_and_missing(monkeypatch):
 
 def test_defaults_are_sane():
     config = Config()
-    assert config.project == "planguard"
+    assert config.project == "traceimpact"
     assert config.metadata.store == "sqlite"
     assert config.benchmarks.setup_target is False
     assert config.benchmarks.iterations == 20
@@ -42,28 +42,28 @@ def test_defaults_are_sane():
 
 
 def test_default_config_yaml_is_valid_and_loadable(tmp_path: Path, monkeypatch):
-    monkeypatch.delenv("PLANGUARD_DATABASE_URL", raising=False)
-    (tmp_path / "planguard.yml").write_text(default_config_yaml(), encoding="utf-8")
+    monkeypatch.delenv("TRACEIMPACT_DATABASE_URL", raising=False)
+    (tmp_path / "traceimpact.yml").write_text(default_config_yaml(), encoding="utf-8")
 
-    config = load_config(tmp_path / "planguard.yml")
+    config = load_config(tmp_path / "traceimpact.yml")
 
     assert config.project == "my-app"
     assert config.database.url == "postgresql://postgres:postgres@localhost:5432/postgres"
     assert config.benchmarks.queries == ["queries/**/*.sql"]
-    assert config.source_path == str((tmp_path / "planguard.yml").resolve())
+    assert config.source_path == str((tmp_path / "traceimpact.yml").resolve())
     assert config.project_root == str(tmp_path.resolve())
 
 
 def test_load_config_without_file_returns_defaults(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     config = load_config()
-    assert config.project == "planguard"
+    assert config.project == "traceimpact"
     assert config.project_root == str(tmp_path.resolve())
 
 
 def test_load_config_required_raises_when_missing(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(ConfigurationError, match="No planguard.yml found"):
+    with pytest.raises(ConfigurationError, match="No traceimpact.yml found"):
         load_config(required=True)
 
 
@@ -73,21 +73,21 @@ def test_load_config_missing_explicit_path_raises(tmp_path: Path):
 
 
 def test_load_config_invalid_yaml_raises(tmp_path: Path):
-    path = tmp_path / "planguard.yml"
+    path = tmp_path / "traceimpact.yml"
     path.write_text("project: [unclosed", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="Invalid YAML"):
         load_config(path)
 
 
 def test_load_config_non_mapping_raises(tmp_path: Path):
-    path = tmp_path / "planguard.yml"
+    path = tmp_path / "traceimpact.yml"
     path.write_text("- just\n- a\n- list\n", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="must be a mapping"):
         load_config(path)
 
 
 def test_load_config_invalid_field_raises(tmp_path: Path):
-    path = tmp_path / "planguard.yml"
+    path = tmp_path / "traceimpact.yml"
     path.write_text("benchmarks:\n  iterations: not-a-number\n", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="Invalid configuration"):
         load_config(path)
@@ -106,7 +106,7 @@ def test_load_config_rejects_unknown_keys(tmp_path: Path):
 
 
 def test_ci_fail_on_is_optional(tmp_path: Path):
-    path = tmp_path / "planguard.yml"
+    path = tmp_path / "traceimpact.yml"
     path.write_text("ci:\n  fail_on: warning\n  baseline: main\n", encoding="utf-8")
     config = load_config(path)
     assert config.ci.fail_on == "warning"
@@ -118,7 +118,7 @@ def test_ci_fail_on_is_optional(tmp_path: Path):
 
 def test_load_config_expands_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("TEST_DB_URL", "postgresql://env@localhost/envdb")
-    path = tmp_path / "planguard.yml"
+    path = tmp_path / "traceimpact.yml"
     path.write_text(
         yaml.safe_dump(
             {
@@ -142,13 +142,13 @@ def test_load_config_expands_env(tmp_path: Path, monkeypatch):
 
 
 def test_find_config_file_walks_up_parents(tmp_path: Path, monkeypatch):
-    (tmp_path / "planguard.yml").write_text("project: root\n", encoding="utf-8")
+    (tmp_path / "traceimpact.yml").write_text("project: root\n", encoding="utf-8")
     nested = tmp_path / "a" / "b"
     nested.mkdir(parents=True)
     monkeypatch.chdir(nested)
     found = find_config_file()
     assert found is not None
-    assert found.resolve() == (tmp_path / "planguard.yml").resolve()
+    assert found.resolve() == (tmp_path / "traceimpact.yml").resolve()
 
 
 def test_config_hash_ignores_database_url_but_not_other_settings():
@@ -162,7 +162,7 @@ def test_config_hash_ignores_database_url_but_not_other_settings():
 
 
 def test_database_url_precedence(monkeypatch):
-    monkeypatch.setenv("PLANGUARD_DATABASE_URL", "postgresql://env/pg")
+    monkeypatch.setenv("TRACEIMPACT_DATABASE_URL", "postgresql://env/pg")
     monkeypatch.setenv("DATABASE_URL", "postgresql://fallback/pg")
     config = Config(database={"url": "postgresql://cfg/pg"})
     assert config.database_url("postgresql://override/pg") == "postgresql://override/pg"
@@ -170,7 +170,7 @@ def test_database_url_precedence(monkeypatch):
 
     config_no_url = Config()
     assert config_no_url.database_url() == "postgresql://env/pg"
-    monkeypatch.delenv("PLANGUARD_DATABASE_URL")
+    monkeypatch.delenv("TRACEIMPACT_DATABASE_URL")
     assert config_no_url.database_url() == "postgresql://fallback/pg"
 
 

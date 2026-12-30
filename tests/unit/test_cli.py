@@ -6,14 +6,14 @@ import json
 
 from click.testing import CliRunner
 
-from planguard.cli.commands import core
-from planguard.cli.main import cli
-from planguard.models.baseline import Baseline
-from planguard.models.benchmark import BenchmarkRun
-from planguard.models.regression import ComparisonReport, RegressionFinding
-from planguard.models.report import AnalysisReport
-from planguard.storage.sqlite_store import SQLiteStore
-from planguard.version import __version__
+from traceimpact.cli.commands import core
+from traceimpact.cli.main import cli
+from traceimpact.models.baseline import Baseline
+from traceimpact.models.benchmark import BenchmarkRun
+from traceimpact.models.regression import ComparisonReport, RegressionFinding
+from traceimpact.models.report import AnalysisReport
+from traceimpact.storage.sqlite_store import SQLiteStore
+from traceimpact.version import __version__
 
 
 def invoke(*args: str):
@@ -64,22 +64,22 @@ def test_init_creates_project_files(tmp_path):
     target = tmp_path / "proj"
     result = invoke("init", "--dir", str(target), "--database-url", "postgresql://u@h/db")
     assert result.exit_code == 0, result.output
-    assert (target / "planguard.yml").is_file()
+    assert (target / "traceimpact.yml").is_file()
     assert (target / "queries" / "example.sql").is_file()
-    assert (target / ".planguard").is_dir()
+    assert (target / ".traceimpact").is_dir()
 
-    yaml_text = (target / "planguard.yml").read_text(encoding="utf-8")
+    yaml_text = (target / "traceimpact.yml").read_text(encoding="utf-8")
     assert "postgresql://u@h/db" in yaml_text
 
     # Running init again without --force is a configuration error (exit 2).
     again = invoke("init", "--dir", str(target))
     assert again.exit_code == 2
-    assert (target / "planguard.yml").read_text(encoding="utf-8") == yaml_text
+    assert (target / "traceimpact.yml").read_text(encoding="utf-8") == yaml_text
 
     # --force overwrites the configuration with defaults.
     forced = invoke("init", "--dir", str(target), "--force", "--no-example")
     assert forced.exit_code == 0, forced.output
-    assert "postgresql://u@h/db" not in (target / "planguard.yml").read_text(encoding="utf-8")
+    assert "postgresql://u@h/db" not in (target / "traceimpact.yml").read_text(encoding="utf-8")
     # Existing files are not deleted by --force.
     assert (target / "queries" / "example.sql").is_file()
 
@@ -93,10 +93,10 @@ def test_baseline_list_empty_project(tmp_path):
     project = tmp_path / "p"
     assert invoke("init", "--dir", str(project), "--no-example").exit_code == 0
 
-    result = invoke("baseline", "list", "--config", str(project / "planguard.yml"))
+    result = invoke("baseline", "list", "--config", str(project / "traceimpact.yml"))
     assert result.exit_code == 0
 
-    as_json = invoke("baseline", "list", "--config", str(project / "planguard.yml"), "--json")
+    as_json = invoke("baseline", "list", "--config", str(project / "traceimpact.yml"), "--json")
     assert as_json.exit_code == 0
     assert json.loads(as_json.output) == []
 
@@ -104,10 +104,10 @@ def test_baseline_list_empty_project(tmp_path):
 def test_baseline_export_import_roundtrip(tmp_path):
     project = tmp_path / "p"
     assert invoke("init", "--dir", str(project), "--no-example").exit_code == 0
-    config_path = project / "planguard.yml"
+    config_path = project / "traceimpact.yml"
 
     # Seed one baseline through the store (benchmarking needs PostgreSQL).
-    store = SQLiteStore(project / ".planguard" / "planguard.db")
+    store = SQLiteStore(project / ".traceimpact" / "traceimpact.db")
     store.save_baseline(
         Baseline(
             id="b" * 16,
@@ -172,7 +172,7 @@ def _invoke_gate_without_database(monkeypatch, tmp_path, config_body: str, compa
     The failure-policy resolution and exit code path are real; only the parts
     that would need PostgreSQL or write report files are replaced.
     """
-    config_path = tmp_path / "planguard.yml"
+    config_path = tmp_path / "traceimpact.yml"
     config_path.write_text(config_body, encoding="utf-8")
     run = BenchmarkRun(id="run-1", kind="benchmark")
     monkeypatch.setattr(core, "open_store", lambda config: _DummyStore())
@@ -255,7 +255,7 @@ class _ReportStore(_DummyStore):
 
 
 def test_gate_json_output_is_machine_parseable_and_keeps_report_writes(monkeypatch, tmp_path):
-    config_path = tmp_path / "planguard.yml"
+    config_path = tmp_path / "traceimpact.yml"
     config_path.write_text(
         "project: gate-json\n"
         "ci:\n"
@@ -305,7 +305,7 @@ def test_gate_json_output_is_machine_parseable_and_keeps_report_writes(monkeypat
 
 
 def test_gate_json_failure_keeps_stdout_parseable_and_errors_on_stderr(monkeypatch, tmp_path):
-    config_path = tmp_path / "planguard.yml"
+    config_path = tmp_path / "traceimpact.yml"
     config_path.write_text(
         "project: gate-json-failure\n"
         "ci:\n"

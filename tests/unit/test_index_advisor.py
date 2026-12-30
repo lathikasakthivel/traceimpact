@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from planguard.analysis.index_advisor import (
+from traceimpact.analysis.index_advisor import (
     _is_covered,
     _plans_for_query,
     _table_aliases,
@@ -10,9 +10,9 @@ from planguard.analysis.index_advisor import (
     find_redundant_indexes,
     recommend_indexes,
 )
-from planguard.models.index import ExistingIndex
-from planguard.models.query import Query
-from planguard.sql.parser import fingerprint_sql, parse_sql
+from traceimpact.models.index import ExistingIndex
+from traceimpact.models.query import Query
+from traceimpact.sql.parser import fingerprint_sql, parse_sql
 
 
 def make_query(qid: str, sql: str) -> Query:

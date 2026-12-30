@@ -10,29 +10,29 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from planguard.cli.main import cli
-from planguard.config import load_config
-from planguard.impact import analyze_impact, plan_migrations, select_changed_queries
-from planguard.impact.analyzer import _dedupe_renames
-from planguard.impact.candidates import assign_candidate_ids, generate_fix_candidates
-from planguard.impact.catalog import (
+from traceimpact.cli.main import cli
+from traceimpact.config import load_config
+from traceimpact.impact import analyze_impact, plan_migrations, select_changed_queries
+from traceimpact.impact.analyzer import _dedupe_renames
+from traceimpact.impact.candidates import assign_candidate_ids, generate_fix_candidates
+from traceimpact.impact.catalog import (
     build_catalog,
     diff_catalogs,
     migration_sources_from_paths,
     parse_migration_text,
     schema_version,
 )
-from planguard.impact.selection import detect_changed_files, resolve_base_ref
-from planguard.models.impact import (
+from traceimpact.impact.selection import detect_changed_files, resolve_base_ref
+from traceimpact.models.impact import (
     FixCandidate,
     ImpactChange,
     ImpactRecord,
     VerificationResult,
 )
-from planguard.sql.dependencies import parse_schema_changes
-from planguard.sql.query_files import load_query_file
-from planguard.storage.ids import compute_impact_id
-from planguard.storage.sqlite_store import SQLiteStore, open_store
+from traceimpact.sql.dependencies import parse_schema_changes
+from traceimpact.sql.query_files import load_query_file
+from traceimpact.storage.ids import compute_impact_id
+from traceimpact.storage.sqlite_store import SQLiteStore, open_store
 
 MIGRATION_001 = """\
 CREATE TABLE customers (
@@ -95,7 +95,7 @@ def _write_project(root: Path) -> Path:
     (root / "migrations" / "001_initial.sql").write_text(MIGRATION_001, encoding="utf-8")
     (root / "migrations" / "002_regression.sql").write_text(MIGRATION_002, encoding="utf-8")
     (root / "queries.sql").write_text(QUERIES_SQL, encoding="utf-8")
-    config_path = root / "planguard.yml"
+    config_path = root / "traceimpact.yml"
     config_path.write_text(
         "project: impact-test\n"
         "database:\n"
@@ -103,7 +103,7 @@ def _write_project(root: Path) -> Path:
         "  adapter: postgres\n"
         "metadata:\n"
         "  store: sqlite\n"
-        "  path: .planguard/planguard.db\n"
+        "  path: .traceimpact/traceimpact.db\n"
         "benchmarks:\n"
         "  queries:\n"
         "    - queries.sql\n"
@@ -216,7 +216,7 @@ def test_parse_constraints_and_drop_table():
 
 
 def test_parse_schema_changes_falls_back_to_per_statement_parsing(monkeypatch):
-    import planguard.sql.dependencies as deps
+    import traceimpact.sql.dependencies as deps
 
     real_parse = deps.sqlglot.parse
 
@@ -356,7 +356,7 @@ def test_plan_migrations_explicit_changed_file(tmp_path):
 def test_plan_migrations_missing_file_raises(tmp_path):
     root = tmp_path / "proj"
     config = load_config(str(_write_project(root)))
-    from planguard.errors import BenchmarkError
+    from traceimpact.errors import BenchmarkError
 
     with pytest.raises(BenchmarkError, match="Migration file not found"):
         plan_migrations(config, changed_migration_files=["migrations/nope.sql"])
@@ -558,7 +558,7 @@ def test_analyze_impact_code_attribution_maps_changed_file(tmp_path):
         "class OrderRepo:\n"
         "    def history(self, conn, customer_id):\n"
         "        return conn.execute(\n"
-        "            '''/* planguard:qid=order_history */\n"
+        "            '''/* traceimpact:qid=order_history */\n"
         "            SELECT o.id, o.status, o.total, o.created_at\n"
         "            FROM orders o\n"
         "            WHERE o.customer_id = :customer_id\n"
@@ -616,7 +616,7 @@ def test_analyze_impact_no_changes_reports_unaffected(tmp_path):
 def test_analyze_impact_persists_and_preserves_verified_candidate_status(tmp_path):
     root = tmp_path / "proj"
     config = load_config(str(_write_project(root)))
-    store = open_store(root / ".planguard" / "planguard.db")
+    store = open_store(root / ".traceimpact" / "traceimpact.db")
     try:
         record = analyze_impact(
             config,
@@ -712,7 +712,7 @@ def test_dedupe_renames_removes_explained_drop_and_add():
 def test_changed_files_preserves_leading_dot_paths(tmp_path):
     if shutil.which("git") is None:
         pytest.skip("git is not available")
-    from planguard.git_utils import changed_files
+    from traceimpact.git_utils import changed_files
 
     root = tmp_path / "repo"
     workflows = root / ".github" / "workflows"

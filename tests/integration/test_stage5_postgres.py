@@ -15,20 +15,22 @@ import psycopg2
 import pytest
 from psycopg2 import sql as pg_sql
 
-from planguard.benchmark.isolation import replace_database_in_dsn
-from planguard.runtime.analyzer import analyze_capture
-from planguard.runtime.compare import compare_captures
-from planguard.runtime.integrations import (
+from traceimpact.benchmark.isolation import replace_database_in_dsn
+from traceimpact.runtime.analyzer import analyze_capture
+from traceimpact.runtime.compare import compare_captures
+from traceimpact.runtime.integrations import (
     django_execute_wrapper,
     instrument_connection,
     instrument_sqlalchemy,
 )
-from planguard.runtime.recorder import RuntimeRecorder
+from traceimpact.runtime.recorder import RuntimeRecorder
 
 pytestmark = pytest.mark.integration
 
-MAINTENANCE_DSN = os.environ.get(
-    "PLANGUARD_TEST_DATABASE_URL", "postgresql://postgres@localhost:5432/postgres"
+MAINTENANCE_DSN = (
+    os.environ.get("TRACEIMPACT_TEST_DATABASE_URL")
+    or os.environ.get("PLANGUARD_TEST_DATABASE_URL")
+    or "postgresql://postgres@localhost:5432/postgres"
 )
 
 
@@ -54,7 +56,7 @@ def pg_dsn() -> str:
 
 @pytest.fixture
 def isolated_db(pg_dsn):
-    name = f"planguard_s5_{uuid.uuid4().hex[:10]}"
+    name = f"traceimpact_s5_{uuid.uuid4().hex[:10]}"
     admin = _connect(pg_dsn)
     admin.autocommit = True
     with admin.cursor() as cur:
