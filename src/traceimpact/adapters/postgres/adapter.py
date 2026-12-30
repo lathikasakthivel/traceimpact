@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Optional
 
@@ -13,7 +14,22 @@ from traceimpact.adapters.postgres.plan_parser import parse_explain_json
 from traceimpact.errors import AdapterError, ConnectionError
 from traceimpact.models.index import ExistingIndex
 from traceimpact.models.plan import PlanIR
+from traceimpact.sql.index_ddl import HYPOPG_SUPPORTED_METHODS, validate_hypothetical_index_ddl
 from traceimpact.sql.parser import split_sql_statements, to_psycopg_sql
+
+
+_DSN_PASSWORD_RE = re.compile(r"(://[^:/@\s]+):([^@\s]+)@")
+
+
+def _redact_dsn_text(text: object) -> str:
+    """Redact URL credentials from error/diagnostic text."""
+    value = _DSN_PASSWORD_RE.sub(r"\1:***@", str(text))
+    return re.sub(
+        r"(password\s*=\s*)(?:'(?:\\.|[^'])*'|\"(?:\\.|[^\"])*\"|[^\s&]+)",
+        r"\1***",
+        value,
+        flags=re.IGNORECASE,
+    )
 
 
 class PostgresAdapter(DatabaseAdapter):
@@ -49,12 +65,14 @@ class PostgresAdapter(DatabaseAdapter):
     def connect(self) -> None:
         if self._conn is not None and not self._conn.closed:
             return
+        conn = None
         try:
-            self._conn = psycopg2.connect(
+            conn = psycopg2.connect(
                 self.dsn,
                 connect_timeout=self.connect_timeout,
                 application_name=self.application_name,
             )
+            self._conn = conn
             self._conn.autocommit = False
             with self._conn.cursor() as cur:
                 cur.execute("SET statement_timeout = %s", (int(self.statement_timeout_ms),))
@@ -64,12 +82,26 @@ class PostgresAdapter(DatabaseAdapter):
                 self._server_version_num = int(version_num)
             self._conn.commit()
         except psycopg2.OperationalError as exc:
+            self._abort_failed_connect(conn)
             raise ConnectionError(
-                f"Could not connect to PostgreSQL: {exc}",
+                f"Could not connect to PostgreSQL: {_redact_dsn_text(exc)}",
                 hint="Check the database URL, that the server is running and accepts connections.",
-            ) from exc
+            ) from None
         except Exception as exc:
-            raise ConnectionError(f"Could not initialise PostgreSQL connection: {exc}") from exc
+            self._abort_failed_connect(conn)
+            raise ConnectionError(
+                f"Could not initialise PostgreSQL connection: {_redact_dsn_text(exc)}"
+            ) from None
+
+    def _abort_failed_connect(self, conn) -> None:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self._conn = None
+        self._server_version = None
+        self._server_version_num = None
 
     def close(self) -> None:
         if self._conn is not None and not self._conn.closed:
@@ -305,17 +337,170 @@ class PostgresAdapter(DatabaseAdapter):
         return bool(rows)
 
     def has_extension(self, name: str) -> bool:
+        """Return True only if ``name`` is installed in the current database."""
         try:
             rows = self.execute("SELECT 1 FROM pg_extension WHERE extname = %(name)s", {"name": name})
             return bool(rows)
         except AdapterError:
             return False
 
+    def extension_status(self, name: str) -> dict[str, Any]:
+        """Return availability and installation status for an extension.
+
+        ``available`` means the extension control files exist on the server (it
+        can be enabled with ``CREATE EXTENSION``); ``installed`` means it is
+        already enabled in the connected database.
+        """
+        info: dict[str, Any] = {
+            "name": name,
+            "available": False,
+            "installed": False,
+            "installed_version": None,
+            "default_version": None,
+            "comment": None,
+        }
+        try:
+            rows = self.execute(
+                """
+                SELECT a.default_version, a.comment, e.extversion
+                FROM pg_available_extensions a
+                LEFT JOIN pg_extension e ON e.extname = a.name
+                WHERE a.name = %(name)s
+                UNION ALL
+                SELECT NULL, NULL, e.extversion
+                FROM pg_extension e
+                WHERE e.extname = %(name)s
+                  AND NOT EXISTS (SELECT 1 FROM pg_available_extensions a WHERE a.name = %(name)s)
+                LIMIT 1
+                """,
+                {"name": name},
+            )
+        except AdapterError:
+            rows = []
+        if rows:
+            default_version, comment, installed_version = rows[0]
+            info["available"] = default_version is not None or bool(installed_version)
+            if default_version is not None:
+                info["available"] = True
+            info["default_version"] = default_version
+            info["comment"] = comment
+            info["installed_version"] = installed_version
+            info["installed"] = bool(installed_version)
+        else:
+            info["installed"] = self.has_extension(name)
+        return info
+
     def has_pg_stat_statements(self) -> bool:
         return self.has_extension("pg_stat_statements")
 
-    def has_hypopg(self) -> bool:
+    def hypopg_status(self) -> dict[str, Any]:
+        return self.extension_status("hypopg")
+
+    def hypopg_installed(self) -> bool:
         return self.has_extension("hypopg")
+
+    def hypopg_available(self) -> bool:
+        return bool(self.hypopg_status().get("available"))
+
+    def has_hypopg(self) -> bool:
+        """Return True if HypoPG is installed or available to be enabled.
+
+        Use :meth:`hypopg_installed`/:meth:`hypopg_status` when the distinction
+        between installed and merely available matters.
+        """
+        status = self.hypopg_status()
+        return bool(status.get("installed") or status.get("available"))
+
+    def ensure_hypopg(self, *, allow_create: bool = False) -> bool:
+        """Ensure HypoPG is installed.
+
+        ``allow_create`` must only be True for throw-away isolated databases;
+        on user databases TraceImpact never creates extensions automatically.
+        Returns True when HypoPG is installed after this call.
+        """
+        status = self.hypopg_status()
+        if status.get("installed"):
+            return True
+        if not allow_create or not status.get("available"):
+            return False
+        self.execute("CREATE EXTENSION IF NOT EXISTS hypopg")
+        return self.hypopg_installed()
+
+    def _hypopg_reset_function(self) -> str:
+        rows = self.execute(
+            "SELECT proname FROM pg_proc WHERE proname IN "
+            "('hypopg_create_index', 'hypopg_reset', 'hypopg_reset_index')"
+        )
+        funcs = {str(r[0]) for r in rows}
+        if "hypopg_create_index" not in funcs:
+            raise AdapterError(
+                "HypoPG is enabled but hypopg_create_index() is missing.",
+                hint=(
+                    "The extension version may be incompatible. TraceImpact supports HypoPG 1.x "
+                    "(tested with 1.4.6); drop and recreate the extension with a supported version: "
+                    "DROP EXTENSION hypopg; CREATE EXTENSION hypopg;"
+                ),
+            )
+        if "hypopg_reset" in funcs:
+            return "hypopg_reset"
+        if "hypopg_reset_index" in funcs:
+            return "hypopg_reset_index"
+        raise AdapterError(
+            "HypoPG is enabled but neither hypopg_reset() nor hypopg_reset_index() exists.",
+            hint=(
+                "TraceImpact supports HypoPG 1.x (tested with 1.4.6); upgrade/recreate the extension "
+                "with a supported version."
+            ),
+        )
+
+    def hypopg_reset(self) -> None:
+        """Remove every hypothetical index from the current session/backend."""
+        if not self.hypopg_installed():
+            raise AdapterError(
+                "HypoPG extension is not installed on this database.",
+                hint="Enable it with: CREATE EXTENSION hypopg;",
+            )
+        reset_fn = self._hypopg_reset_function()
+        conn = self._require_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT {reset_fn}()")
+                cur.fetchone()
+            conn.commit()
+        except psycopg2.Error as exc:
+            conn.rollback()
+            raise AdapterError(f"HypoPG reset failed: {_format_pg_error(exc)}") from exc
+
+    def list_hypothetical_indexes(self) -> list[dict[str, Any]]:
+        """Return hypothetical indexes currently registered on this session."""
+        if not self.hypopg_installed():
+            return []
+        try:
+            rows = self.execute(
+                "SELECT indexrelid, index_name, schema_name, table_name, am_name "
+                "FROM hypopg_list_indexes ORDER BY indexrelid"
+            )
+            return [
+                {
+                    "indexrelid": r[0],
+                    "index_name": r[1],
+                    "schema_name": r[2],
+                    "table_name": r[3],
+                    "am_name": r[4],
+                }
+                for r in rows
+            ]
+        except AdapterError:
+            # Older HypoPG versions may not expose the hypopg_list_indexes view;
+            # fall back to the hypopg() SRF, which returns similar metadata.
+            try:
+                rows = self.execute("SELECT indexname, indexrelid FROM hypopg()")
+            except AdapterError:
+                return []
+            return [
+                {"indexrelid": r[1], "index_name": r[0], "schema_name": None, "table_name": None, "am_name": None}
+                for r in rows
+            ]
 
     def relation_size(self, table: str) -> int:
         rows = self.execute(
@@ -760,39 +945,149 @@ class PostgresAdapter(DatabaseAdapter):
             conn.rollback()
             raise AdapterError(f"Write-cost measurement failed: {_format_pg_error(exc)}") from exc
 
-    def explain_with_hypothetical(self, sql: str, index_ddl: str, params: Optional[dict[str, Any]] = None) -> PlanIR:
-        """Create a hypothetical index (HypoPG), EXPLAIN, and clean up.
-
-        Raises :class:`AdapterError` if HypoPG is not installed.
-        """
-        conn = self._require_conn()
-        if not self.has_hypopg():
-            raise AdapterError(
-                "HypoPG extension is not installed on this database.",
-                hint="Install it with: CREATE EXTENSION hypopg;",
-            )
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT hypopg_reset()")
-                cur.execute(index_ddl.replace("CREATE INDEX", "CREATE HYPOTHETICAL INDEX", 1)
-                            .replace("CREATE UNIQUE INDEX", "CREATE HYPOTHETICAL INDEX", 1))
-                cur.execute(
-                    self._explain_sql(to_psycopg_sql(sql), analyze=False, buffers=True, verbose=False),
-                    params or None,
+    def _hypopg_ready_info(self) -> dict[str, Any]:
+        """Validate HypoPG availability/version/functions for this session."""
+        status = self.hypopg_status()
+        version = status.get("installed_version")
+        if not status.get("installed"):
+            if status.get("available"):
+                hint = (
+                    "HypoPG is available on the server but not enabled in this database. "
+                    "Enable it with: CREATE EXTENSION hypopg; TraceImpact does this automatically "
+                    "only inside isolated scratch/docker databases."
                 )
-                row = cur.fetchone()
+            else:
+                hint = (
+                    "Install the HypoPG extension for your PostgreSQL server (for example "
+                    "`apt install postgresql-16-hypopg` or build from https://github.com/HypoPG/hypopg), "
+                    "then run: CREATE EXTENSION hypopg;"
+                )
+            raise AdapterError(
+                f"HypoPG extension is not installed on this database "
+                f"(available on server: {bool(status.get('available'))}).",
+                hint=hint,
+            )
+        version_text = str(version or "")
+        match = re.match(r"\s*(\d+)", version_text)
+        if match and int(match.group(1)) < 1:
+            raise AdapterError(
+                f"HypoPG version '{version_text}' is not supported by TraceImpact.",
+                hint=(
+                    "Upgrade HypoPG to a 1.x release (tested with 1.4.6) and recreate the extension "
+                    "(HypoPG has no upgrade scripts: DROP EXTENSION hypopg; CREATE EXTENSION hypopg;)."
+                ),
+            )
+        reset_fn = self._hypopg_reset_function()
+        return {"status": status, "version": version_text, "reset_function": reset_fn}
+
+    def _explain_hypothetical_json(
+        self,
+        cur,
+        sql: str,
+        params: Optional[dict[str, Any]],
+    ) -> PlanIR:
+        explain_sql = self._explain_sql(
+            to_psycopg_sql(sql), analyze=False, buffers=True, verbose=False
+        )
+        if params:
+            cur.execute(explain_sql, params)
+        else:
+            cur.execute(explain_sql)
+        row = cur.fetchone()
+        if row is None:
+            raise AdapterError("EXPLAIN returned no rows while testing a hypothetical index.")
+        return parse_explain_json(row[0], pg_version=self._server_version, source=sql)
+
+    def explain_with_hypothetical_pair(
+        self,
+        sql: str,
+        index_ddl: str,
+        params: Optional[dict[str, Any]] = None,
+    ) -> tuple[PlanIR, PlanIR]:
+        """Capture fresh before/after estimated plans for one hypothetical index.
+
+        The "before" and "after" plans are both non-ANALYZE ``EXPLAIN`` captures
+        on the same connection/session, so costs are directly comparable.
+        HypoPG state is reset before creating the hypothetical index and always
+        reset afterwards (or the connection is closed if reset fails). Nothing is
+        created permanently.
+        """
+        try:
+            parsed = validate_hypothetical_index_ddl(index_ddl)
+        except ValueError as exc:
+            hint = None
+            if "access method" in str(exc).lower() or "does not support" in str(exc).lower():
+                hint = (
+                    "HypoPG verification supports btree, brin, hash and bloom indexes only. "
+                    "GIN/GiST/SP-GiST candidates are still recommended heuristically but are not "
+                    "sent to HypoPG. Supported: " + ", ".join(sorted(HYPOPG_SUPPORTED_METHODS))
+                )
+            raise AdapterError(f"Invalid hypothetical index DDL: {exc}", hint=hint) from None
+
+        conn = self._require_conn()
+        ready = self._hypopg_ready_info()
+        reset_fn = ready["reset_function"]
+        try:
             conn.rollback()
-            return parse_explain_json(row[0], pg_version=self._server_version, source=sql)
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT {reset_fn}()")
+                cur.fetchone()
+            conn.commit()
+
+            # Fresh baseline plan (without any hypothetical index).
+            with conn.cursor() as cur:
+                before_plan = self._explain_hypothetical_json(cur, sql, params)
+            conn.rollback()
+
+            # Create the hypothetical index (HypoPG API) and capture the after plan
+            # within the same transaction on the same session.
+            with conn.cursor() as cur:
+                cur.execute("SELECT indexrelid, indexname FROM hypopg_create_index(%s)", (parsed.ddl,))
+                created = cur.fetchone()
+                if created is None:
+                    raise AdapterError("hypopg_create_index() returned no rows.")
+                after_plan = self._explain_hypothetical_json(cur, sql, params)
+            conn.rollback()
+            # Make the created/after state visible in plan metadata via source only;
+            # hypothetical indexes are never persisted and are reset in finally.
+            return before_plan, after_plan
         except psycopg2.Error as exc:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             raise AdapterError(f"HypoPG EXPLAIN failed: {_format_pg_error(exc)}") from exc
         finally:
             try:
+                conn.rollback()
                 with conn.cursor() as cur:
-                    cur.execute("SELECT hypopg_reset()")
+                    cur.execute(f"SELECT {reset_fn}()")
+                    cur.fetchone()
                 conn.commit()
             except Exception:
-                conn.rollback()
+                # Closing the session destroys backend-local hypothetical
+                # indexes, ensuring none can leak into later operations.
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    self.close()
+                except Exception:
+                    pass
+
+    def explain_with_hypothetical(
+        self, sql: str, index_ddl: str, params: Optional[dict[str, Any]] = None
+    ) -> PlanIR:
+        """Create a hypothetical index (HypoPG), EXPLAIN, and clean up.
+
+        Returns the post-hypothetical plan. Use
+        :meth:`explain_with_hypothetical_pair` to get the matched before plan as
+        well. Raises :class:`AdapterError` when HypoPG is missing/incompatible,
+        the DDL is invalid/unsupported by HypoPG, or the EXPLAIN fails.
+        """
+        _, after_plan = self.explain_with_hypothetical_pair(sql, index_ddl, params=params)
+        return after_plan
 
 
 def _format_pg_error(exc: psycopg2.Error) -> str:

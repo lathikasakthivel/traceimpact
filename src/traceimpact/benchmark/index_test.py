@@ -96,8 +96,8 @@ def test_index(
 
     def run(dsn: str, *, prepare: bool) -> None:
         adapter = make_adapter(dsn)
-        adapter.connect()
         try:
+            adapter.connect()
             if prepare and config.benchmarks.migrations_dir:
                 apply_migrations(adapter, config, log=report.notes)
             if prepare and (config.benchmarks.seed_script or config.benchmarks.seed_sql):
@@ -204,7 +204,7 @@ def test_index(
                     try:
                         index_name = _index_name_from_sql(recommendation.sql)
                         if index_name:
-                            adapter.execute(f"DROP INDEX IF EXISTS {index_name}")
+                            adapter.execute(f'DROP INDEX IF EXISTS "{index_name}"')
                     except Exception as exc:
                         report.notes.append(f"Failed to drop test index: {exc}")
         finally:

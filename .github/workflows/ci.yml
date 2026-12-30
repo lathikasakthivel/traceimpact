@@ -71,6 +71,79 @@ jobs:
       - name: Integration tests
         run: python -m pytest -q -m integration tests/integration
 
+  docker-isolation:
+    name: Docker isolation integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TRACEIMPACT_REQUIRE_DOCKER: "1"
+      TRACEIMPACT_TEST_DOCKER_IMAGE: postgres:16
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,api]"
+      - name: Verify Docker daemon and image
+        run: |
+          docker version
+          docker info
+          docker pull postgres:16
+      - name: Docker isolation integration tests (required)
+        run: python -m pytest -q -m integration tests/integration/test_docker_isolation.py
+
+  postgres-hypopg:
+    name: PostgreSQL 16 + HypoPG integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TRACEIMPACT_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      TRACEIMPACT_REQUIRE_HYPOPG: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install PostgreSQL 16 and HypoPG
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16 postgresql-16-hypopg
+          sudo pg_ctlcluster 16 main start || true
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER USER postgres PASSWORD 'postgres';"
+      - name: Install project
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,api]"
+      - name: Verify PostgreSQL 16 and HypoPG availability
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg2
+
+          conn = psycopg2.connect(os.environ["TRACEIMPACT_TEST_DATABASE_URL"], connect_timeout=5)
+          with conn.cursor() as cur:
+              cur.execute("SELECT version()")
+              version = cur.fetchone()[0]
+              cur.execute("SELECT default_version FROM pg_available_extensions WHERE name = 'hypopg'")
+              row = cur.fetchone()
+          conn.close()
+          assert "PostgreSQL 16." in version, version
+          assert row is not None, "hypopg extension is not available on this PostgreSQL 16 server"
+          print(version)
+          print("hypopg default_version:", row[0])
+          PY
+      - name: HypoPG integration tests (required)
+        run: python -m pytest -q -m integration tests/integration/test_hypopg_postgres.py tests/integration/test_postgres.py
+
   demo:
     name: Demo end-to-end (benchmark, healthy gate, regression gate)
     runs-on: ubuntu-latest

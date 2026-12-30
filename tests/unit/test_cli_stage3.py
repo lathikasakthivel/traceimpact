@@ -164,11 +164,11 @@ def _drift_report(*, drifted: bool) -> SchemaDriftReport:
 
 
 def test_version_is_stage3_and_help_lists_new_commands():
-    assert __version__ == "0.5.0"
+    assert __version__ == "0.5.1"
     runner = CliRunner()
     version = runner.invoke(cli, ["--version"])
     assert version.exit_code == 0
-    assert "0.5.0" in version.output
+    assert "0.5.1" in version.output
 
     help_result = runner.invoke(cli, ["--help"])
     assert help_result.exit_code == 0
@@ -204,7 +204,7 @@ def test_python_m_traceimpact_version():
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "traceimpact, version 0.5.0"
+    assert result.stdout.strip() == "traceimpact, version 0.5.1"
 
 
 # ---------------------------------------------------------------------------

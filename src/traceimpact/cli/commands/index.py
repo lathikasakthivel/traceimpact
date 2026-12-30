@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Optional
 
 import click
@@ -32,6 +31,7 @@ from traceimpact.config import Config, load_config
 from traceimpact.errors import BenchmarkError, ConfigurationError
 from traceimpact.models.index import IndexRecommendation, IndexReport
 from traceimpact.models.query import Query
+from traceimpact.sql.index_ddl import parse_index_ddl
 
 
 def _fast_options(config: Config) -> ExecutorOptions:
@@ -55,7 +55,11 @@ def _live_adapter(config: Config, db_override: Optional[str]):
         connect_timeout=config.database.connect_timeout,
         statement_timeout_ms=config.database.statement_timeout_ms,
     )
-    adapter.connect()
+    try:
+        adapter.connect()
+    except Exception:
+        adapter.close()
+        raise
     return adapter
 
 
@@ -140,12 +144,20 @@ def _compute_index_report(
             connect_timeout=config.database.connect_timeout,
             statement_timeout_ms=config.database.statement_timeout_ms,
         )
-        adapter.connect()
+        ensure_error: Optional[str] = None
         try:
+            adapter.connect()
             if config.benchmarks.migrations_dir:
                 apply_migrations(adapter, config)
             if config.benchmarks.seed_script or config.benchmarks.seed_sql:
                 apply_seed(adapter, config)
+            if use_hypopg:
+                # Isolated scratch/docker databases are throw-away; enabling the
+                # extension here is safe and never happens on a user database.
+                try:
+                    adapter.ensure_hypopg(allow_create=True)
+                except Exception as exc:
+                    ensure_error = str(exc).splitlines()[0]
             run = run_benchmark_on_adapter(
                 adapter,
                 expand_queries(query_list, sweep=config.benchmarks.parameter_sweep),
@@ -162,6 +174,8 @@ def _compute_index_report(
                 adapter=adapter if use_hypopg else None,
                 use_hypopg=use_hypopg,
             )
+            if ensure_error:
+                report.notes.append(f"Could not enable HypoPG in the isolated database: {ensure_error}")
         finally:
             adapter.close()
     return report, query_list
@@ -245,31 +259,25 @@ def _print_index_report(report: IndexReport) -> None:
         console.print(f"[dim]• {escape(note)}[/dim]")
 
 
-_DDL_RE = re.compile(
-    r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+ON\s+([A-Za-z_][A-Za-z0-9_.]*)\s*(?:USING\s+([A-Za-z_]+)\s*)?\(([^)]*)\)",
-    re.IGNORECASE,
-)
-
-
 def recommendation_from_ddl(ddl: str) -> IndexRecommendation:
     """Build a minimal recommendation from a user-supplied CREATE INDEX statement."""
-    match = _DDL_RE.search(ddl.strip())
-    if not match:
+    try:
+        parsed = parse_index_ddl(ddl)
+    except ValueError as exc:
         raise BenchmarkError(
-            "Could not parse the --ddl statement.",
-            hint="Expected: CREATE INDEX <name> ON <table> (<columns>);",
-        )
-    table = match.group(2).split(".")[-1].strip('"').lower()
-    method = (match.group(3) or "btree").lower()
-    columns = [c.strip().strip('"').split()[0].lower() for c in match.group(4).split(",") if c.strip()]
+            f"Could not parse the --ddl statement: {exc}",
+            hint="Expected a single CREATE INDEX <name> ON <table> (<columns/expressions>) [WHERE ...];",
+        ) from None
     return IndexRecommendation(
-        table=table,
-        columns=columns,
-        method=method,
+        table=parsed.table or "",
+        columns=parsed.columns,
+        method=parsed.method,
+        expressions=parsed.expressions,
+        predicate=parsed.predicate,
         reason="User-supplied candidate index",
         benefit="medium",
         confidence=0.5,
-        sql=ddl.strip().rstrip(";") + ";",
+        sql=parsed.ddl + ";",
         tradeoffs=[],
     )
 

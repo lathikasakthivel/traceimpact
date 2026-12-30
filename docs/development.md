@@ -32,6 +32,8 @@ run against the installed package, not the working directory.
 |---|---|---|
 | Unit tests | `python -m pytest -q -m "not integration"` | No |
 | Integration tests | `python -m pytest -q -m integration tests/integration` | Yes |
+| Docker isolation integration | `TRACEIMPACT_REQUIRE_DOCKER=1 python -m pytest -q -m integration tests/integration/test_docker_isolation.py` | No (needs Docker daemon + image) |
+| HypoPG integration | `TRACEIMPACT_REQUIRE_HYPOPG=1 python -m pytest -q -m integration tests/integration/test_hypopg_postgres.py` | Yes (PostgreSQL with `hypopg` available) |
 | Everything | `python -m pytest -q` | Integration tests skip if no database is reachable |
 | Lint | `python -m pyflakes src/traceimpact tests` | No |
 | Coverage | `python -m pytest --cov=traceimpact --cov-report=term-missing -m "not integration"` | No |
@@ -58,6 +60,9 @@ them even in a full run.
 | `test_index_advisor.py` | Index candidate extraction, coverage, redundancy, write-cost heuristics. |
 | `test_benchmark.py` | Executor, orchestrator, parameter expansion, seeding helpers, workload filtering. |
 | `test_isolation.py` | DSN helpers and isolation provider selection/teardown. |
+| `test_isolation_lifecycle.py` | Docker availability/timeout/error handling, session lifecycle/cleanup/keep semantics, startup/readiness/port failure diagnostics and redaction, scratch database cleanup/failure paths. |
+| `test_hypopg_adapter.py` | HypoPG availability/installed status, isolated-only extension creation, version/function diagnostics, DDL validation, matched before/after EXPLAIN, reset/rollback and failure handling. |
+| `test_index_ddl.py` | Safe single-statement `CREATE INDEX` parsing/validation and supported access methods. |
 | `test_storage.py` | Content-addressed baseline ids, labels, runs, comparisons, reports. |
 | `test_reporting.py` | Terminal/Markdown/HTML/JSON renderers. |
 | `test_code_attribution.py` | Python SQL extractor, qid/fingerprint mapper, diff parsing. |

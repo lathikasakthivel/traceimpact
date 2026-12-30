@@ -1,20 +1,23 @@
 # Project status
 
-**Version:** `0.5.0` (alpha)
-**State:** Stage 5 implementation, **local acceptance testing** (historical
-pre-rename evidence) and the **TraceImpact rename/compatibility/migration,
-security hardening and post-rename local validation** are complete with
-documented limitations (`READY WITH DOCUMENTED LIMITATIONS`); the approved public
-GitHub repository `https://github.com/lathikasakthivel/traceimpact` is published
-(`main` at `4b22cd2`, then CI fix `036bd68`) and hosted CI passed on `036bd68`,
-while tag/GitHub release and PyPI publication remain unperformed and require
-explicit owner approval. See
+**Version:** `0.5.1` (alpha)
+**State:** Stage 5 implementation, local acceptance testing (historical
+pre-rename evidence), the TraceImpact rename/compatibility/migration and
+security hardening, and the `0.5.1` Docker isolation/HypoPG hardening are
+complete with documented limitations (`READY WITH DOCUMENTED LIMITATIONS`).
+The public GitHub repository `https://github.com/lathikasakthivel/traceimpact`
+is published on `main`. Docker isolation lifecycle/cleanup/diagnostics and
+HypoPG detection/EXPLAIN/index-advisor verification were hardened and covered
+by new unit and live integration tests; dedicated hosted CI jobs exercise live
+Docker isolation and PostgreSQL 16 + HypoPG. See
+[docs/release/0.5.1-validation-report.md](release/0.5.1-validation-report.md),
 [brand migration report](brand/traceimpact-migration-report.md) and
 [external validation report](release/0.5.0-external-validation-report.md).
-Live Docker/HypoPG validation, live GitHub/GitLab publishing,
-macOS/reusable-workflow/release-workflow execution and PyPI publication remain
-unverified externally; this is not a production-readiness claim. See
-[docs/release/0.5.0-acceptance-report.md](release/0.5.0-acceptance-report.md),
+Still unverified externally: live GitHub/GitLab provider publishing,
+macOS/reusable-workflow/release-workflow execution, PostgreSQL 13?15 with
+HypoPG installed (13?15 core integration is exercised without HypoPG locally),
+tag/GitHub release and PyPI publication; those require explicit owner approval.
+See [docs/release/0.5.0-acceptance-report.md](release/0.5.0-acceptance-report.md),
 [docs/release/0.5.0-public-release-checklist.md](release/0.5.0-public-release-checklist.md)
 and [docs/release/0.5.0-release-notes.md](release/0.5.0-release-notes.md).
 
@@ -23,6 +26,17 @@ deliberately deferred, and what is known to be weak or unverified. Nothing in
 this repository should be read as a production-readiness claim until the
 remaining external checks in the public release checklist have been executed
 and approved.
+
+## 0.5.1 hardening summary
+
+| Area | Delivered | Evidence status |
+|---|---|---|
+| Docker isolation | Bounded startup/port/readiness polling with early-exit detection; no `--rm` so diagnostics survive startup failure; always force-remove containers in `finally` on success, errors and interruption; random per-session password passed via process environment, never argv; redacted diagnostics/logs; image pull hint; `keep: true` retains only ready containers; cleanup failures reported without masking the original error. | Unit lifecycle/failure/redaction tests (`test_isolation_lifecycle.py`); live integration tests (`test_docker_isolation.py`) validated on hosted Ubuntu CI because the local Docker daemon was unavailable (WSL update required). |
+| Docker target isolation | In `docker` mode migrations, seed, benchmarks and scratch databases run only inside the container; the configured target DSN is not contacted. | Unit + live Docker integration test with an unreachable target DSN. |
+| HypoPG detection/API | Availability vs installed state, version/function diagnostics, isolated-only `CREATE EXTENSION hypopg`, strict single-statement `CREATE INDEX` parser/validator, bound-parameter `hypopg_create_index`, supported-method checks (btree/brin/hash/bloom; GIN/GiST/SP-GiST rejected safely), matched fresh before/after `EXPLAIN`, list/reset helpers, reset rollback/close on failure, credential redaction. | Unit tests (`test_hypopg_adapter.py`, `test_index_ddl.py`); live PostgreSQL 16.11 + HypoPG 1.4.6 integration (`test_hypopg_postgres.py`, 5 tests passed locally with `TRACEIMPACT_REQUIRE_HYPOPG=1`). |
+| Index advisor | Composite, partial and expression candidates where supported; per-candidate HypoPG pair verification with explicit fallback/notes; repeated/multiple candidates reset hypotheticals; never reports hypothetical indexes as physical and never creates permanent indexes on user databases. | Extended unit tests (`test_index_advisor.py`); live HypoPG integration including CLI `index recommend` in scratch isolation. |
+| CI | Dedicated `docker-isolation` and `postgres-hypopg` jobs with SHA-pinned actions, least-privilege permissions, and required-mode env switches that fail instead of skipping. | Workflow authored; hosted run results recorded in the 0.5.1 validation report. |
+| Compatibility | PostgreSQL 16.11 + HypoPG 1.4.6 live locally; PostgreSQL 13.22/14.25/15.20 core integration exercised locally without HypoPG installed; hosted CI uses PostgreSQL 16 + distro `postgresql-16-hypopg`. | Exact counts in [0.5.1 validation report](release/0.5.1-validation-report.md). PG13?15 with HypoPG installed not exercised. |
 
 0.5.0 adds Stage 5 "application performance intelligence" on top of 0.4.0:
 opt-in Python runtime capture, observed query-to-endpoint attribution,
@@ -299,6 +313,14 @@ each.
 Ordered roughly by impact on users and on the testing phase.
 
 ### Verification gaps in this environment (must be closed in the testing phase)
+
+> **0.5.1 update:** the Docker isolation and HypoPG gaps below (items 1?2) are
+> addressed by the `0.5.1` hardening and validation; see
+> [0.5.1 validation report](release/0.5.1-validation-report.md) for exact
+> executed evidence and remaining environment limitations. Items below retain
+> the historical 0.5.0 wording; later entries that were already superseded by
+> hosted CI on 2026-12-30 are documented in the 0.5.0 external validation
+> report.
 
 1. **Docker isolation (`isolation.mode: docker`) has never run against a real
    Docker daemon here.** Unit tests cover provider selection, DSN handling and

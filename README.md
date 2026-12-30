@@ -14,18 +14,20 @@ Everything runs on your machine. There is no mandatory SaaS, no upload, and
 the only metadata store is a SQLite file in your project
 (`.traceimpact/traceimpact.db`).
 
-> **Project status:** `0.5.0` (alpha). Stage 5 implementation, historical
-> PlanGuard acceptance testing and post-rename TraceImpact local validation are
-> complete with documented limitations; the PlanGuard → TraceImpact rename,
-> compatibility shim, non-destructive migration command and API/release
-> hardening are implemented. See [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md),
+> **Project status:** `0.5.1` (alpha). Stage 5 implementation, historical
+> PlanGuard acceptance testing and post-rename TraceImpact validation are
+> complete with documented limitations. `0.5.1` hardens Docker isolation
+> lifecycle/cleanup/diagnostics and HypoPG detection/EXPLAIN/index-advisor
+> verification, with dedicated hosted CI jobs for live Docker isolation and
+> PostgreSQL 16 + HypoPG. See [docs/release/0.5.1-validation-report.md](docs/release/0.5.1-validation-report.md),
+> [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md),
 > [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md),
 > [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md)
 > and [docs/project-status.md](docs/project-status.md). The repository is public
-> at `https://github.com/lathikasakthivel/traceimpact` and hosted CI passed on
-> the CI-validated commit (`036bd68`). Live Docker/HypoPG, GitHub/GitLab
+> at `https://github.com/lathikasakthivel/traceimpact`. Live Docker validation
+> runs on hosted CI (no local Docker daemon was available); live GitHub/GitLab
 > publishing, macOS/reusable-workflow/release-workflow execution and PyPI
-> publication remain unverified externally; PyPI ownership must be confirmed
+> publication remain unverified externally, and PyPI ownership must be confirmed
 > before any package publication.
 
 ---
@@ -477,6 +479,7 @@ simulation and baseline-persistence patterns are covered in
 | [docs/project-status.md](docs/project-status.md) | Implemented-vs-deferred feature inventory, known limitations, technical debt, and the testing-phase handoff checklist. |
 | [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md) | Brand migration record: external availability checks, naming uncertainty, compatibility and data-migration behaviour. |
 | [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md) | Post-rename validation status: passed, failed, blocked, not attempted and live-verified surfaces. |
+| [docs/release/0.5.1-validation-report.md](docs/release/0.5.1-validation-report.md) | Docker isolation and HypoPG/index-advisor hardening validation, compatibility evidence and remaining limitations. |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records (local-first/isolation, external safety, conservative ORM, reproducible benchmarks, schema uncertainty). |
 | [docs/research/stage-4-competitive-analysis.md](docs/research/stage-4-competitive-analysis.md) | Evidence-based comparison with PostgreSQL performance/migration tools. |
 | [docs/research/stage-5-competitive-analysis.md](docs/research/stage-5-competitive-analysis.md) | Stage 5 research: N+1 detection, runtime attribution, workload capture/replay and multi-service correlation landscape. |

@@ -16,6 +16,7 @@ class ExistingIndex(BaseModel):
     is_unique: bool = False
     is_primary: bool = False
     predicate: Optional[str] = None
+    expressions: list[str] = Field(default_factory=list)
 
 
 class RedundantIndex(BaseModel):
@@ -29,6 +30,8 @@ class IndexRecommendation(BaseModel):
     table: str
     columns: list[str]
     method: str = "btree"
+    expressions: list[str] = Field(default_factory=list)
+    predicate: Optional[str] = None
     reason: str = ""
     benefit: str = "medium"  # high | medium | low
     confidence: float = 0.5

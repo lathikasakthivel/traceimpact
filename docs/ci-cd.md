@@ -324,15 +324,43 @@ container itself the throw-away database (it is discarded when the job ends).
 
 ### Demo workflow in this repository
 
-`.github/workflows/ci.yml` runs three jobs on push to `main` and on pull
-requests:
+`.github/workflows/ci.yml` runs five jobs on push to `main` and on pull
+requests (all with least-privilege `permissions: contents: read` and
+SHA-pinned actions):
 
-1. **unit** — Python 3.10–3.13 matrix: `pyflakes` + `pytest -m "not integration"`.
-2. **integration** — PostgreSQL 16 service container, `pytest -m integration tests/integration` with `TRACEIMPACT_TEST_DATABASE_URL` (legacy `PLANGUARD_TEST_DATABASE_URL` is also accepted).
-3. **demo** — installs TraceImpact, runs `traceimpact doctor`, captures a baseline on
+1. **unit** - Python 3.10-3.13 matrix: `pyflakes` + `pytest -m "not integration"`.
+2. **integration** - PostgreSQL 16 service container, `pytest -m integration tests/integration` with `TRACEIMPACT_TEST_DATABASE_URL` (legacy `PLANGUARD_TEST_DATABASE_URL` is also accepted).
+3. **docker-isolation** - hosted Ubuntu Docker daemon, `docker version`, `docker info`, `docker pull postgres:16`, then `pytest -q -m integration tests/integration/test_docker_isolation.py` with `TRACEIMPACT_REQUIRE_DOCKER=1`. Live tests cover container lifecycle, explicit cleanup on success/errors/`keep`, startup/image failure diagnostics, and isolated migrations/seed/benchmark runs that never touch the configured target database. Docker is an optional product dependency; the job exists to validate the Docker isolation path.
+4. **postgres-hypopg** - installs `postgresql-16` and `postgresql-16-hypopg` on hosted Ubuntu, verifies PostgreSQL 16 + `hypopg` availability, then runs `tests/integration/test_hypopg_postgres.py` and `tests/integration/test_postgres.py` with `TRACEIMPACT_REQUIRE_HYPOPG=1`. Missing HypoPG fails the job instead of skipping; coverage includes extension lifecycle, hypothetical composite/partial/expression plans, reset/non-physical guarantees, unsupported-method rejection and CLI `index recommend` in scratch isolation.
+5. **demo** - installs TraceImpact, runs `traceimpact doctor`, captures a baseline on
    the healthy demo schema, verifies the healthy gate passes, verifies the
    regression config exits with code `10`, generates index recommendations and
    uploads `demo/reports/`.
+
+Optional vs required in product use: core PostgreSQL benchmarking works with
+just a database and Python; Docker isolation and HypoPG verification are
+optional capabilities. In CI their dedicated jobs are required checks so the
+supported paths are exercised live rather than skipped.
+
+### Local validation of Docker and HypoPG paths
+
+```bash
+# Docker isolation (Linux containers, daemon running):
+docker pull postgres:16
+TRACEIMPACT_REQUIRE_DOCKER=1 python -m pytest -q -m integration tests/integration/test_docker_isolation.py
+
+# HypoPG (PostgreSQL 16 with postgresql-16-hypopg installed):
+export TRACEIMPACT_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
+TRACEIMPACT_REQUIRE_HYPOPG=1 python -m pytest -q -m integration \
+  tests/integration/test_hypopg_postgres.py tests/integration/test_postgres.py
+```
+
+`TRACEIMPACT_REQUIRE_DOCKER=1` and `TRACEIMPACT_REQUIRE_HYPOPG=1` turn a
+missing environment into a hard failure. Without them, the corresponding
+live tests skip with the exact reason (for example no Docker daemon or
+`hypopg` not available). `traceimpact doctor` reports Docker availability and
+HypoPG available/installed diagnostics; `TRACEIMPACT_TEST_DOCKER_IMAGE`
+overrides the image used by the Docker tests (default `postgres:16`).
 
 ---
 

@@ -5,16 +5,23 @@ Candidate generation combines:
 * predicate/join/order-by/group-by analysis of SQL (SQLGlot AST),
 * plan evidence (sequential scans, nested-loop inner scans, expensive sorts),
 * existing index introspection (skip candidates already covered),
+* heuristic partial indexes for constant predicates and expression indexes for
+  ``lower()``/``upper()`` filters,
 * optional HypoPG hypothetical-index verification of read benefit.
+
+HypoPG verification uses ``SELECT * FROM hypopg_create_index(...)`` and
+non-ANALYZE ``EXPLAIN`` before/after on the same session. Hypothetical indexes
+are never physical indexes: they do not consume storage and are always reset.
 
 Write-cost evaluation lives in :mod:`traceimpact.benchmark.write_cost`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from sqlglot import exp
 
@@ -28,6 +35,7 @@ from traceimpact.models.index import (
 from traceimpact.models.plan import PlanIR
 from traceimpact.models.query import Query
 from traceimpact.sql.dependencies import extract_dependencies
+from traceimpact.sql.index_ddl import HYPOPG_SUPPORTED_METHODS
 from traceimpact.sql.parser import DEFAULT_DIALECT, parse_sql
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -39,11 +47,44 @@ class _Candidate:
     columns: tuple[str, ...]
     method: str = "btree"
     opclass: Optional[str] = None
+    expressions: tuple[str, ...] = ()
+    predicate: Optional[str] = None
     reasons: list[str] = field(default_factory=list)
     queries: set[str] = field(default_factory=set)
     score: float = 0.0
     scan_rows: float = 0.0
     read_cost_before: Optional[float] = None
+
+
+def _hypopg_capability(adapter: Optional[DatabaseAdapter]) -> dict[str, Any]:
+    """Best-effort HypoPG availability/installation probe for any adapter."""
+    state: dict[str, Any] = {
+        "available": False,
+        "installed": False,
+        "version": None,
+        "error": None,
+    }
+    if adapter is None:
+        return state
+    try:
+        status_fn = getattr(adapter, "hypopg_status", None)
+        if callable(status_fn):
+            status = status_fn() or {}
+            installed = bool(status.get("installed"))
+            available = bool(status.get("available") or installed)
+            state.update(
+                available=available,
+                installed=installed,
+                version=status.get("installed_version") or status.get("default_version"),
+            )
+            return state
+        has_fn = getattr(adapter, "has_hypopg", None)
+        if callable(has_fn):
+            ok = bool(has_fn())
+            state.update(available=ok, installed=ok)
+    except Exception as exc:  # pragma: no cover - defensive adapter boundary
+        state["error"] = str(exc)
+    return state
 
 
 def recommend_indexes(
@@ -64,7 +105,8 @@ def recommend_indexes(
         except Exception:
             existing = []
 
-    candidates: dict[tuple[str, tuple[str, ...], str], _Candidate] = {}
+    hypopg_state = _hypopg_capability(adapter) if (adapter is not None and use_hypopg) else None
+    candidates: dict[tuple[Any, ...], _Candidate] = {}
 
     def add_candidate(
         table: str,
@@ -75,16 +117,37 @@ def recommend_indexes(
         scan_rows: float = 0.0,
         method: str = "btree",
         opclass: Optional[str] = None,
+        expressions: Optional[list[str]] = None,
+        predicate: Optional[str] = None,
     ) -> None:
         cols = tuple(dict.fromkeys(c for c in columns if c))
         if not table or not cols:
             return
         if not all(_IDENT_RE.match(c) for c in cols) or not _IDENT_RE.match(table):
             return
-        key = (table.lower(), tuple(c.lower() for c in cols), method)
+        expr_tuple = tuple(dict.fromkeys(e.strip() for e in (expressions or []) if e and e.strip()))
+        # Expressions are generated from a small whitelist in this module; reject
+        # anything else rather than emit arbitrary SQL into index DDL.
+        if expr_tuple and not all(_EXPRESSION_RE.match(e) for e in expr_tuple):
+            return
+        predicate_text = (predicate or "").strip() or None
+        key = (
+            table.lower(),
+            tuple(c.lower() for c in cols),
+            method.lower(),
+            tuple(e.lower() for e in expr_tuple),
+            (predicate_text or "").lower(),
+        )
         cand = candidates.get(key)
         if cand is None:
-            cand = _Candidate(table=table.lower(), columns=cols, method=method, opclass=opclass)
+            cand = _Candidate(
+                table=table.lower(),
+                columns=cols,
+                method=method.lower(),
+                opclass=opclass,
+                expressions=expr_tuple,
+                predicate=predicate_text,
+            )
             candidates[key] = cand
         if reason not in cand.reasons:
             cand.reasons.append(reason)
@@ -96,6 +159,8 @@ def recommend_indexes(
         if table:
             return aliases.get(table.lower(), table.lower())
         return single_table
+
+    query_sql_by_id = {q.id: q.sql for q in queries}
 
     for query in queries:
         plan_variants = _plans_for_query(plans, query.id)
@@ -167,6 +232,73 @@ def recommend_indexes(
                 reason = f"column '{column}' is used in {'an' if is_equality else 'a'} {'equality' if is_equality else 'range'} filter"
                 add_candidate(table, [column], reason, query.id, score, seq_rows)
 
+        # ---- expression predicates (lower/upper on a column) -------------
+        def function_expression(node: Optional[exp.Expression]) -> Optional[tuple[str, str, str]]:
+            """Return (table, base_column, expression_sql) for lower(col)/upper(col)."""
+            if isinstance(node, (exp.Lower, exp.Upper)) and isinstance(node.this, exp.Column):
+                col = node.this
+                col_name = (col.name or "").strip('"').lower()
+                if not _IDENT_RE.match(col_name):
+                    return None
+                table = resolve(col.table) if col.table else single_table
+                if not table or not _IDENT_RE.match(table):
+                    return None
+                fn = "lower" if isinstance(node, exp.Lower) else "upper"
+                return table, col_name, f"{fn}({col_name})"
+            return None
+
+        where_node = tree.args.get("where")
+        seen_expression_candidates: set[tuple[str, str]] = set()
+        if where_node is not None:
+            for node in where_node.walk():
+                kind: Optional[str] = None
+                candidate_node: Optional[exp.Expression] = None
+                if isinstance(node, exp.EQ):
+                    for side in (node.left, node.right):
+                        info = function_expression(side)
+                        if info:
+                            candidate_node = side
+                            kind = "an equality filter"
+                            break
+                elif isinstance(node, exp.In):
+                    candidate_node = node.this
+                    kind = "an IN/equality filter"
+                elif isinstance(node, (exp.GT, exp.GTE, exp.LT, exp.LTE)):
+                    candidate_node = node.left
+                    kind = "a range filter"
+                elif isinstance(node, (exp.Like, exp.ILike)):
+                    pattern = node.expression
+                    value = str(pattern.this) if isinstance(pattern, exp.Literal) else ""
+                    if not value.startswith(("%", "_")):
+                        candidate_node = node.this
+                        kind = "a prefix LIKE filter"
+                if candidate_node is None or kind is None:
+                    continue
+                info = function_expression(candidate_node)
+                if not info:
+                    continue
+                table, base_column, expr_sql = info
+                if (table, expr_sql) in seen_expression_candidates:
+                    continue
+                seen_expression_candidates.add((table, expr_sql))
+                note_table(table)
+                seq_rows = seq_scan_tables.get(table, 0.0)
+                score = 3.5 if seq_rows >= 1000 else 1.8
+                if "equality" in kind or "IN/equality" in kind:
+                    score += 0.5
+                add_candidate(
+                    table,
+                    [base_column],
+                    f"expression '{expr_sql}' is used in {kind}",
+                    query.id,
+                    score,
+                    seq_rows,
+                    expressions=[expr_sql],
+                )
+                expr_map = eq_cols if ("equality" in kind or "IN/equality" in kind) else range_cols
+                if base_column not in expr_map.setdefault(table, []):
+                    expr_map[table].append(base_column)
+
         # ---- joins -------------------------------------------------------
         join_cols: dict[str, list[str]] = {}
         for ref in deps.joins:
@@ -197,6 +329,30 @@ def recommend_indexes(
             table, column = qualify(ref)
             if table and column != "*":
                 group_by_cols.setdefault(table, []).append(column)
+
+        # Expression indexes for ORDER BY/GROUP BY on lower()/upper().
+        for clause_key, reason_label in (("order", "ORDER BY"), ("group", "GROUP BY")):
+            clause = tree.args.get(clause_key)
+            if clause is None:
+                continue
+            for node in clause.walk():
+                info = function_expression(node)
+                if not info:
+                    continue
+                table, base_column, expr_sql = info
+                if (table, expr_sql) in seen_expression_candidates:
+                    continue
+                seen_expression_candidates.add((table, expr_sql))
+                note_table(table)
+                add_candidate(
+                    table,
+                    [base_column],
+                    f"expression '{expr_sql}' is used in {reason_label}",
+                    query.id,
+                    1.4,
+                    seq_scan_tables.get(table, 0.0),
+                    expressions=[expr_sql],
+                )
 
         # ---- composite candidates from equality + range + ordering -------
         for table in table_order:
@@ -236,6 +392,59 @@ def recommend_indexes(
                 seq_rows,
             )
 
+        # ---- partial indexes for constant (literal) predicates -----------
+        literal_predicates: dict[str, list[tuple[str, str]]] = {}
+        if where_node is not None:
+            for node in where_node.walk():
+                if not isinstance(node, exp.EQ):
+                    continue
+                pairs = [(node.left, node.right), (node.right, node.left)]
+                for col_node, literal_node in pairs:
+                    if not isinstance(col_node, exp.Column):
+                        continue
+                    literal_sql = _literal_sql(literal_node)
+                    if literal_sql is None:
+                        continue
+                    col_name = (col_node.name or "").strip('"').lower()
+                    if not _IDENT_RE.match(col_name):
+                        continue
+                    table = resolve(col_node.table) if col_node.table else single_table
+                    if not table or not _IDENT_RE.match(table):
+                        continue
+                    predicate_sql = f"{col_name} = {literal_sql}"
+                    existing_preds = literal_predicates.setdefault(table, [])
+                    if all(predicate_sql != existing_pred for _, existing_pred in existing_preds) and len(existing_preds) < 2:
+                        existing_preds.append((col_name, predicate_sql))
+        for table, predicates in literal_predicates.items():
+            if not predicates:
+                continue
+            note_table(table)
+            excluded = {col for col, _ in predicates}
+            eq = [c for c in _dedupe(eq_cols.get(table, [])) if c not in excluded]
+            rng = [c for c in _dedupe(range_cols.get(table, [])) if c not in excluded]
+            order = [c for c in _dedupe(order_by_cols.get(table, [])) if c not in excluded]
+            cols = []
+            for col in [*eq, *rng, *order]:
+                if col not in cols:
+                    cols.append(col)
+            cols = cols[:3]
+            if not cols:
+                continue
+            predicate_sql = " AND ".join(pred for _, pred in predicates)
+            seq_rows = seq_scan_tables.get(table, 0.0)
+            score = 3.2 if seq_rows >= 1000 else 1.7
+            if eq:
+                score += 0.4
+            add_candidate(
+                table,
+                cols,
+                f"partial index on ({', '.join(cols)}) WHERE {predicate_sql} matches constant filter(s)",
+                query.id,
+                score,
+                seq_rows,
+                predicate=predicate_sql,
+            )
+
         # ---- standalone ORDER BY / GROUP BY for unfiltered tables --------
         for table, cols in order_by_cols.items():
             if eq_cols.get(table) or range_cols.get(table) or like_cols.get(table) or join_cols.get(table):
@@ -269,7 +478,14 @@ def recommend_indexes(
     # ---- filter out candidates already covered by existing indexes --------
     filtered: list[_Candidate] = []
     for cand in candidates.values():
-        if _is_covered(cand.table, cand.columns, existing, method=cand.method):
+        if _is_covered(
+            cand.table,
+            cand.columns,
+            existing,
+            method=cand.method,
+            predicate=cand.predicate,
+            expressions=cand.expressions,
+        ):
             continue
         filtered.append(cand)
 
@@ -280,6 +496,10 @@ def recommend_indexes(
         for other in filtered:
             if other is cand or other.method != "btree" or other.table != cand.table:
                 continue
+            if (other.predicate or "") != (cand.predicate or ""):
+                continue
+            if other.expressions != cand.expressions:
+                continue
             if len(other.columns) > len(cand.columns) and other.columns[: len(cand.columns)] == cand.columns:
                 return True
         return False
@@ -289,7 +509,16 @@ def recommend_indexes(
 
     recommendations: list[IndexRecommendation] = []
     for cand in filtered[:20]:
-        rec = _build_recommendation(cand, plans, existing, adapter, use_hypopg, params_by_query)
+        rec = _build_recommendation(
+            cand,
+            plans,
+            existing,
+            adapter,
+            use_hypopg,
+            params_by_query,
+            query_sql_by_id=query_sql_by_id,
+            hypopg_state=hypopg_state,
+        )
         recommendations.append(rec)
 
     redundant = find_redundant_indexes(existing)
@@ -297,11 +526,44 @@ def recommend_indexes(
     if not existing:
         notes.append("No existing indexes were available for coverage/redundancy analysis.")
     if adapter is not None and use_hypopg:
-        if adapter.has_hypopg():
-            notes.append("HypoPG is installed: candidate indexes were verified with hypothetical plans.")
+        state = hypopg_state or _hypopg_capability(adapter)
+        verified = [r for r in recommendations if r.hypothetical_tested]
+        errored = [r for r in recommendations if r.metadata.get("hypopg_error")]
+        skipped = [r for r in recommendations if r.metadata.get("hypopg_skipped_reason")]
+        if state.get("installed"):
+            version = state.get("version")
+            version_note = f" {version}" if version else ""
+            if verified:
+                notes.append(
+                    f"HypoPG{version_note} verified {len(verified)} candidate(s) with hypothetical plans "
+                    "(estimated costs only; no physical indexes were created)."
+                )
+            if errored:
+                first = str(errored[0].metadata.get("hypopg_error") or "").splitlines()[0][:240]
+                notes.append(
+                    f"HypoPG verification failed for {len(errored)} candidate(s); heuristic estimates were kept. "
+                    f"First error: {first}"
+                )
+            if skipped:
+                reasons = sorted(
+                    {str(r.metadata.get("hypopg_skipped_reason")) for r in skipped if r.metadata.get("hypopg_skipped_reason")}
+                )
+                notes.append(
+                    f"HypoPG verification skipped for {len(skipped)} candidate(s) ({'; '.join(reasons)})."
+                )
+            if recommendations and not (verified or errored or skipped):
+                notes.append(
+                    "HypoPG is installed but no candidate could be verified (no captured query SQL/plan variants)."
+                )
+        elif state.get("available"):
+            notes.append(
+                "HypoPG is available on the server but is not enabled in this database; read-benefit "
+                "estimates are heuristic. Enable it with CREATE EXTENSION hypopg; (TraceImpact enables it "
+                "automatically only inside isolated scratch/docker databases)."
+            )
         else:
             notes.append(
-                "HypoPG is not installed; read-benefit estimates are heuristic. "
+                "HypoPG is not available/installed; read-benefit estimates are heuristic. "
                 "Install HypoPG for exact hypothetical-index verification."
             )
     if not recommendations:
@@ -315,6 +577,21 @@ def recommend_indexes(
     )
 
 
+_EXPRESSION_RE = re.compile(r"^(?:lower|upper)\([A-Za-z_][A-Za-z0-9_]*\)$", re.IGNORECASE)
+
+
+def _literal_sql(node: Optional[exp.Expression]) -> Optional[str]:
+    """Return a safe SQL literal for simple constant predicates, else None."""
+    if isinstance(node, exp.Literal):
+        text = node.sql(dialect="postgres")
+        return text if len(text) <= 120 else None
+    if isinstance(node, exp.Boolean):
+        return "TRUE" if bool(node.this) else "FALSE"
+    if isinstance(node, exp.Neg) and isinstance(node.this, exp.Literal) and not node.this.is_string:
+        return f"-{node.this.sql(dialect='postgres')}"
+    return None
+
+
 def _build_recommendation(
     cand: _Candidate,
     plans: dict[str, PlanIR],
@@ -322,14 +599,30 @@ def _build_recommendation(
     adapter: Optional[DatabaseAdapter],
     use_hypopg: bool,
     params_by_query: Optional[dict[str, dict]] = None,
+    *,
+    query_sql_by_id: Optional[dict[str, str]] = None,
+    hypopg_state: Optional[dict[str, Any]] = None,
 ) -> IndexRecommendation:
     cols = list(cand.columns)
-    index_name = _index_name(cand.table, cols, cand.method)
-    col_sql = ", ".join(f"{c} {cand.opclass}" if cand.opclass else c for c in cols)
-    if cand.method == "btree":
-        sql = f"CREATE INDEX {index_name} ON {cand.table} ({col_sql});"
+    expressions = list(cand.expressions)
+    index_name = _index_name(
+        cand.table,
+        cols,
+        cand.method,
+        predicate=cand.predicate,
+        expressions=expressions,
+    )
+    if expressions:
+        key_sql = ", ".join(expressions)
     else:
-        sql = f"CREATE INDEX {index_name} ON {cand.table} USING {cand.method} ({col_sql});"
+        key_sql = ", ".join(f"{c} {cand.opclass}" if cand.opclass else c for c in cols)
+    if cand.method == "btree":
+        sql = f"CREATE INDEX {index_name} ON {cand.table} ({key_sql})"
+    else:
+        sql = f"CREATE INDEX {index_name} ON {cand.table} USING {cand.method} ({key_sql})"
+    if cand.predicate:
+        sql += f" WHERE {cand.predicate}"
+    sql += ";"
 
     benefit = "high" if cand.score >= 3.0 else "medium" if cand.score >= 1.5 else "low"
     confidence = 0.8 if cand.score >= 3.0 else 0.55 if cand.score >= 1.5 else 0.35
@@ -341,10 +634,20 @@ def _build_recommendation(
     ]
     if cand.method == "gin":
         tradeoffs.append("GIN trigram indexes require the pg_trgm extension and slow down writes more than B-trees.")
+    if cand.predicate:
+        tradeoffs.append(
+            "Partial index only covers queries whose predicates match its WHERE clause; verify application queries match."
+        )
+    if expressions:
+        tradeoffs.append(
+            "Expression index is only used when queries use the same expression; verify with EXPLAIN."
+        )
     rec = IndexRecommendation(
         table=cand.table,
         columns=cols,
         method=cand.method,
+        expressions=expressions,
+        predicate=cand.predicate,
         reason="; ".join(cand.reasons),
         benefit=benefit,
         confidence=confidence,
@@ -354,41 +657,68 @@ def _build_recommendation(
     )
 
     # ---- HypoPG verification ----------------------------------------------
-    if adapter is not None and use_hypopg and cand.method == "btree" and adapter.has_hypopg():
-        best: Optional[tuple[float, float, float, str]] = None
-        for query_id in sorted(cand.queries):
-            for plan_key, plan in _plans_for_query(plans, query_id):
-                before_cost = plan.root.total_cost
-                if before_cost <= 0:
-                    continue
-                # Plans carry their source SQL so HypoPG can re-plan the query.
-                sql_text = plan.source
-                if not sql_text:
-                    continue
-                params = (params_by_query or {}).get(plan_key) or None
-                try:
-                    after_plan = adapter.explain_with_hypothetical(sql_text, sql, params=params)
-                except Exception as exc:  # keep heuristics if hypothetical test fails
-                    rec.metadata["hypopg_error"] = str(exc)
-                    continue
-                after_cost = after_plan.root.total_cost
-                improvement = (before_cost - after_cost) / before_cost * 100.0
-                if best is None or improvement > best[0]:
-                    best = (improvement, before_cost, after_cost, plan_key)
-        if best is not None:
-            improvement, before_cost, after_cost, plan_key = best
-            rec.hypothetical_tested = True
-            rec.read_cost_before = before_cost
-            rec.read_cost_after = after_cost
-            rec.estimated_read_improvement_pct = round(improvement, 2)
-            rec.metadata["hypopg_query_id"] = plan_key
-            if improvement > 20:
-                rec.confidence = min(0.95, rec.confidence + 0.15)
-            elif improvement <= 0:
-                rec.confidence = max(0.1, rec.confidence - 0.3)
-                rec.benefit = "low"
-                rec.tradeoffs.append("HypoPG estimated no read-cost improvement for the analysed query.")
+    if adapter is None or not use_hypopg:
+        return rec
+    state = hypopg_state or _hypopg_capability(adapter)
+    if not state.get("installed"):
+        return rec
+    if cand.method.lower() not in HYPOPG_SUPPORTED_METHODS:
+        rec.metadata["hypopg_skipped_reason"] = f"unsupported access method '{cand.method}'"
+        return rec
 
+    best: Optional[tuple[float, float, float, str]] = None
+    errors: list[str] = []
+    for query_id in sorted(cand.queries):
+        for plan_key, plan in _plans_for_query(plans, query_id):
+            # Plans carry their source SQL so HypoPG can re-plan the query.
+            sql_text = plan.source or (query_sql_by_id or {}).get(query_id) or (query_sql_by_id or {}).get(plan_key)
+            if not sql_text:
+                errors.append(f"{plan_key}: no query SQL captured")
+                continue
+            raw_params = (params_by_query or {}).get(plan_key) or None
+            params = (
+                {key: value for key, value in raw_params.items() if value is not None}
+                if raw_params
+                else None
+            )
+            pair_fn = getattr(adapter, "explain_with_hypothetical_pair", None)
+            try:
+                if callable(pair_fn):
+                    before_plan, after_plan = pair_fn(sql_text, sql, params=params)
+                    before_cost = float(before_plan.root.total_cost)
+                else:
+                    # Backward-compatible fallback for adapters implementing only
+                    # the single-plan method: use captured plan cost as baseline.
+                    before_cost = float(plan.root.total_cost)
+                    after_plan = adapter.explain_with_hypothetical(sql_text, sql, params=params)  # type: ignore[attr-defined]
+                after_cost = float(after_plan.root.total_cost)
+            except Exception as exc:  # keep heuristics if hypothetical test fails
+                errors.append(str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__)
+                continue
+            if before_cost <= 0:
+                errors.append(f"{plan_key}: non-positive baseline cost")
+                continue
+            improvement = (before_cost - after_cost) / before_cost * 100.0
+            if best is None or improvement > best[0]:
+                best = (improvement, before_cost, after_cost, plan_key)
+
+    if errors:
+        rec.metadata["hypopg_error"] = errors[0]
+        rec.metadata["hypopg_errors"] = errors[:3]
+    if best is not None:
+        improvement, before_cost, after_cost, plan_key = best
+        rec.hypothetical_tested = True
+        rec.read_cost_before = before_cost
+        rec.read_cost_after = after_cost
+        rec.estimated_read_improvement_pct = round(improvement, 2)
+        rec.metadata["hypopg_query_id"] = plan_key
+        rec.metadata["hypopg_hypothetical_only"] = True
+        if improvement > 20:
+            rec.confidence = min(0.95, rec.confidence + 0.15)
+        elif improvement <= 0:
+            rec.confidence = max(0.1, rec.confidence - 0.3)
+            rec.benefit = "low"
+            rec.tradeoffs.append("HypoPG estimated no read-cost improvement for the analysed query.")
     return rec
 
 
@@ -421,13 +751,32 @@ def _dedupe(items: list[str]) -> list[str]:
     return list(dict.fromkeys(i for i in items if i))
 
 
-def _index_name(table: str, columns: list[str], method: str = "btree") -> str:
+def _index_name(
+    table: str,
+    columns: list[str],
+    method: str = "btree",
+    *,
+    predicate: Optional[str] = None,
+    expressions: Optional[list[str]] = None,
+) -> str:
     prefix = "idx" if method == "btree" else f"idx_{method}"
     raw = f"{prefix}_{table}_{'_'.join(columns)}"
     raw = re.sub(r"[^A-Za-z0-9_]", "_", raw)
-    if len(raw) > 60:
-        raw = raw[:60]
+    if predicate or expressions:
+        modifier = "partial" if predicate else "expr"
+        digest = hashlib.sha1(
+            ((predicate or "") + "|" + ",".join(expressions or [])).encode("utf-8")
+        ).hexdigest()[:6]
+        suffix = f"_{modifier}_{digest}"
+        raw = raw[: max(1, 60 - len(suffix))] + suffix
+    else:
+        if len(raw) > 60:
+            raw = raw[:60]
     return raw
+
+
+def _normalize_sql_fragment(text: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
 def _is_covered(
@@ -435,12 +784,34 @@ def _is_covered(
     columns: tuple[str, ...],
     existing: list[ExistingIndex],
     method: str = "btree",
+    *,
+    predicate: Optional[str] = None,
+    expressions: tuple[str, ...] = (),
 ) -> bool:
     cols = tuple(c.lower() for c in columns)
+    candidate_predicate = _normalize_sql_fragment(predicate)
     for idx in existing:
         if idx.table.lower() != table.lower():
             continue
-        if idx.predicate:
+        existing_predicate = _normalize_sql_fragment(idx.predicate)
+        if candidate_predicate:
+            if not existing_predicate or existing_predicate != candidate_predicate:
+                continue
+        elif existing_predicate:
+            # A partial index does not cover an unconditional candidate.
+            continue
+        if expressions:
+            if idx.method.lower() != method.lower():
+                continue
+            wanted = [_normalize_sql_fragment(e) for e in expressions]
+            existing_exprs = [_normalize_sql_fragment(e) for e in idx.expressions]
+            if existing_exprs:
+                if all(e in existing_exprs for e in wanted):
+                    return True
+                continue
+            definition = _normalize_sql_fragment(idx.definition)
+            if all(e in definition for e in wanted):
+                return True
             continue
         idx_cols = tuple(c.lower() for c in idx.columns)
         if not idx_cols:

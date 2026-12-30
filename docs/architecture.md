@@ -285,12 +285,13 @@ feed diagnostics, index coverage checks and (future) migration-risk analysis.
 `timed_execute`) and shared dataclasses (`ExecutionMeasurement`,
 `RelationStats`). The PostgreSQL adapter implements that interface and adds a
 few PostgreSQL-specific capabilities (`list_tables`, `measure_write_cost`,
-`explain_with_hypothetical`, `server_version_num`, `has_hypopg`,
+`explain_with_hypothetical`, `explain_with_hypothetical_pair`,
+`hypopg_status`, `ensure_hypopg`, `server_version_num`, `has_hypopg`,
 `has_pg_stat_statements`):
 
 | Method | Behaviour |
 |---|---|
-| `connect` / `close` | Manage a psycopg2 connection with connect timeout. |
+| `connect` / `close` | Manage a psycopg2 connection with connect timeout; failures are redacted and connections are closed even when setup errors occur. |
 | `server_version` / `server_version_num` | Server version info (e.g. `16.11`, `160011`). |
 | `explain(sql, params, analyze, buffers, verbose, rollback)` | Runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` in a transaction that is always rolled back, parses into `PlanIR`. |
 | `measure(sql, params)` | Executes and times the statement, fetches rows, then rolls back. Never commits. |
@@ -299,7 +300,10 @@ few PostgreSQL-specific capabilities (`list_tables`, `measure_write_cost`,
 | `measure_write_cost(sql, index_ddl, …)` | Measures a write statement before/after creating an index inside a rolled-back transaction. |
 | `list_tables` / `list_indexes` / `relation_stats` | Catalog introspection (`pg_class`, `pg_index`, `pg_attribute`, relation size). |
 | `has_extension(name)` | `pg_extension` lookup. |
-| `explain_with_hypothetical(sql, index_ddl, params)` | HypoPG `hypopg_create_index` + `EXPLAIN` inside a rolled-back transaction. |
+| `hypopg_status` / `has_hypopg` / `ensure_hypopg(allow_create=False)` | Distinguish HypoPG server availability from installed state, validate functions/diagnostics, and create the extension only when `allow_create=True` (isolated throw-away databases; never user databases). |
+| `explain_with_hypothetical_pair(sql, index_ddl, params)` | Matched fresh before/after `EXPLAIN` plans with `hypopg_create_index()` (strictly validated DDL passed as a bound parameter); hypothetical indexes are always reset before and after, including on errors. |
+| `explain_with_hypothetical(sql, index_ddl, params)` | Compatibility wrapper returning the hypothetical plan after the same validation/reset lifecycle. |
+| `list_hypothetical_indexes` / `reset_hypothetical_indexes` | Session-local `hypopg_list_indexes`/`hypopg_reset` helpers; reset failure closes the session. |
 
 `adapters/__init__.py` exposes `create_adapter(dsn, adapter="postgres", …)`;
 adding a database means implementing the interface and registering it there.
@@ -346,11 +350,15 @@ aborting the whole run because of one failing query.
 | Mode | Behaviour | Requirements |
 |---|---|---|
 | `scratch` | Creates `traceimpact_<random>` on the same server via the maintenance database (`isolation.database`, default `postgres`), drops it afterwards (terminates sessions first). | `CREATEDB` privilege. |
-| `docker` | `docker run -d --rm` an ephemeral container (`isolation.docker_image`, default `postgres:16`) with a random mapped port, waits for readiness, removes it afterwards. | Docker daemon and image. |
+| `docker` | Starts an ephemeral container (`isolation.docker_image`, default `postgres:16`) with `docker run -d` (no `--rm`), random loopback port and random per-session password passed via environment; bounded startup/port/readiness polling reports redacted diagnostics on failure; force-removes the container (`docker rm -f`) on success, errors and interruption. | Docker CLI/daemon and image. |
 | `none` | Uses the configured database directly. | — |
 
-`isolation.keep: true` leaves the scratch database/container in place for
-debugging. `--no-isolation` forces `none` for a single command.
+`isolation.keep: true` leaves the scratch database or ready Docker container
+in place for debugging; failed container startups are still removed.
+`--no-isolation` forces `none` for a single command. Docker session teardown
+and scratch database drops run in `finally` on success, errors and
+interruption, retry cleanup where safe and report redacted cleanup failures
+without masking the original error.
 
 ### Index testing (`benchmark/index_test.py`)
 
@@ -487,9 +495,18 @@ params_by_query)` analyses query ASTs and plans:
   are redundant (duplicate or a prefix of another index) are flagged.
 - **Prefix dedupe** — a single-column candidate that is a prefix of a
   recommended composite is dropped.
-- **HypoPG verification** — when available and enabled, candidates are
-  verified with hypothetical indexes and receive `hypothetical_tested`,
-  `read_cost_before/after` and `estimated_read_improvement_pct`.
+- **Partial and expression candidates** - partial indexes for selective
+  predicates and expression indexes for supported
+  expression predicates where the AST can be expressed safely.
+- **HypoPG verification** - when available and enabled, each candidate is
+  parsed/validated as a single `CREATE INDEX` and verified with a matched fresh
+  before/after hypothetical `EXPLAIN`; results carry `hypothetical_tested`,
+  `read_cost_before/after`, `estimated_read_improvement_pct`,
+  `expressions`/`predicate` and explicit notes. Non-btree methods not supported
+  by HypoPG (GIN/GiST/SP-GiST) are skipped with a note rather than sent to
+  HypoPG. Verification failures fall back to heuristics per candidate and never
+  create physical indexes on user databases; hypothetical indexes are always
+  reset and are never reported as physical indexes.
 - **Write cost** — `apply_heuristic_write_cost()` estimates storage
   (`estimate_storage_mb`) and a qualitative write-overhead percentage;
   `summarise_write_cost()` turns an empirical before/after measurement into a

@@ -4,6 +4,62 @@ All notable changes to TraceImpact (formerly PlanGuard) are documented in this f
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-30
+
+Docker isolation and HypoPG/index-advisor hardening release. See
+[docs/release/0.5.1-validation-report.md](docs/release/0.5.1-validation-report.md)
+for the validation evidence and remaining environment limitations.
+
+### Fixed
+
+- **Docker isolation lifecycle:** containers are started without `--rm` so
+  diagnostics (`docker logs`/`docker inspect`) survive startup and readiness
+  failures, and are always force-removed in `finally` on success, exceptions
+  and interruption. Startup, port-discovery and PostgreSQL-readiness waits are
+  bounded and poll for early container exit. Errors include redacted
+  diagnostics and actionable hints; the per-session PostgreSQL password is
+  generated randomly, passed to `docker run` via the process environment
+  (not the command line), and scrubbed from logs and exceptions.
+- **Docker failure paths:** handles missing CLI/daemon, image pull/start
+  failures, startup timeouts, missing container ids, port-wait timeouts,
+  early container exits, readiness timeouts and cleanup failures without
+  masking the original error. `isolation.keep` still keeps a ready container
+  for debugging, but failed startups are always cleaned up.
+- **Scratch isolation cleanup:** scratch databases are dropped on success and
+  errors (including reconnect retry and redacted cleanup errors); the
+  configured target database is never mutated.
+- **HypoPG detection and lifecycle:** distinguishes server availability from
+  installed state, never creates extensions on user databases (creation is
+  allowed only in throw-away isolated databases), validates supported HypoPG
+  1.x functions with actionable diagnostics, and always resets hypothetical
+  indexes before/after `EXPLAIN` (closing the session if reset fails).
+- **HypoPG API and EXPLAIN:** hypothetical index DDL is strictly parsed and
+  validated as a single `CREATE INDEX`, and passed as a bound parameter to
+  `hypopg_create_index()`. Unsupported access methods (GIN/GiST/SP-GiST) are
+  rejected before reaching HypoPG. Added matched fresh before/after
+  `EXPLAIN` capture (`explain_with_hypothetical_pair`), hypothetical index
+  listing/reset helpers, and credential redaction on connection failures.
+- **Index advisor verification:** composite, partial and expression
+  candidates are generated where supported, verified with real before/after
+  hypothetical plans, and reported truthfully: hypothetical indexes are never
+  described as physical indexes, skipped/failed verification falls back to
+  heuristics with explicit notes, and physical indexes are never created on
+  user databases.
+- **Docker diagnostics in `doctor` and advisor lifecycle:** `doctor` reports
+  why Docker is unavailable and distinguishes HypoPG installed/available/not
+  installed; adapter connections are always closed on errors.
+
+### Added
+
+- Unit coverage for Docker lifecycle/failure/timeout/cleanup/redaction and
+  scratch cleanup, the HypoPG adapter lifecycle/API, and index DDL parsing.
+- Live PostgreSQL integration coverage for HypoPG (`test_hypopg_postgres.py`)
+  and live Docker isolation (`test_docker_isolation.py`), with required-mode
+  environment switches (`TRACEIMPACT_REQUIRE_HYPOPG=1`,
+  `TRACEIMPACT_REQUIRE_DOCKER=1`) that fail instead of skipping.
+- Dedicated CI jobs for Docker isolation and PostgreSQL 16 + HypoPG using
+  SHA-pinned actions and least-privilege `contents: read` permissions.
+
 ## [0.5.0] - 2026-12-24
 
 Stage 5: application performance intelligence. TraceImpact now observes real

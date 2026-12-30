@@ -162,7 +162,12 @@ def _index_report(config: Config, run, queries, db_override, *, use_hypopg: bool
                     connect_timeout=config.database.connect_timeout,
                     statement_timeout_ms=config.database.statement_timeout_ms,
                 )
-                adapter.connect()
+                try:
+                    adapter.connect()
+                except Exception:
+                    adapter.close()
+                    adapter = None
+                    raise
         return index_report_for_run(run, queries, config, adapter=adapter, use_hypopg=use_hypopg)
     except Exception as exc:  # index advice should never break the main flow
         console.print(f"[yellow]Index recommendation skipped: {escape(str(exc))}[/yellow]")
@@ -760,8 +765,25 @@ def doctor_cmd(config_path, db_override) -> None:
             add("Database connection", True, f"{masked} (source: {dsn_source}) - server {adapter.server_version()}")
             has_pgss = adapter.has_extension("pg_stat_statements")
             add("pg_stat_statements", has_pgss, "workload profile/replay available" if has_pgss else "optional: CREATE EXTENSION pg_stat_statements")
-            has_hypopg = adapter.has_extension("hypopg")
-            add("HypoPG", has_hypopg, "hypothetical index verification available" if has_hypopg else "optional: CREATE EXTENSION hypopg")
+            if hasattr(adapter, "hypopg_status"):
+                hypopg_state = adapter.hypopg_status()
+                hypopg_installed = bool(hypopg_state.get("installed"))
+                hypopg_available = bool(hypopg_state.get("available"))
+                if hypopg_installed:
+                    version = hypopg_state.get("installed_version") or ""
+                    hypopg_detail = f"hypothetical index verification available (version {version})".strip()
+                elif hypopg_available:
+                    version = hypopg_state.get("default_version") or ""
+                    hypopg_detail = (
+                        f"available on server (version {version}) but not enabled; "
+                        "run CREATE EXTENSION hypopg; in the target/isolated database"
+                    ).strip()
+                else:
+                    hypopg_detail = "not installed/available (optional; install HypoPG for hypothetical-index verification)"
+                add("HypoPG", hypopg_installed, hypopg_detail)
+            else:
+                has_hypopg = adapter.has_extension("hypopg")
+                add("HypoPG", has_hypopg, "hypothetical index verification available" if has_hypopg else "optional: CREATE EXTENSION hypopg")
             adapter.close()
         except TraceImpactError as exc:
             message = str(exc)
@@ -772,7 +794,13 @@ def doctor_cmd(config_path, db_override) -> None:
             add("Connection hint", None, connection_failure_hint(str(exc)))
 
     docker_ok = docker_available()
-    add("Docker", docker_ok, "available for isolation.mode=docker" if docker_ok else "not running (use isolation.mode=scratch or none)")
+    if docker_ok:
+        docker_detail = "available for isolation.mode=docker"
+    else:
+        from traceimpact.benchmark.isolation import docker_unavailable_reason
+
+        docker_detail = f"{docker_unavailable_reason()} (use isolation.mode=scratch or none)"
+    add("Docker", docker_ok, docker_detail)
     git_ok = is_git_repo(config.project_root)
     add("Git repository", git_ok, "commit metadata will be recorded" if git_ok else "not a git repo (commit metadata unavailable)")
 

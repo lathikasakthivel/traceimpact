@@ -538,17 +538,34 @@ class TestIndexIntelligence:
         assert customer_recs[0]["storage_estimate_mb"] is not None
 
     def test_hypopg_hypothetical_explain_when_available(self, seeded_dsn):
+        require_hypopg = os.environ.get("TRACEIMPACT_REQUIRE_HYPOPG", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
         adapter = PostgresAdapter(seeded_dsn)
         adapter.connect()
         try:
-            if not adapter.has_hypopg():
-                pytest.skip("hypopg extension is not available on this server")
-            adapter.execute_script("CREATE EXTENSION IF NOT EXISTS hypopg;")
-            plan = adapter.explain_with_hypothetical(
+            status = adapter.hypopg_status()
+            if not (status.get("available") or status.get("installed")):
+                message = (
+                    "hypopg extension is not available on this server "
+                    f"(available={status.get('available')}, installed={status.get('installed')})"
+                )
+                if require_hypopg:
+                    pytest.fail(message + " and TRACEIMPACT_REQUIRE_HYPOPG=1")
+                pytest.skip(message)
+            assert adapter.ensure_hypopg(allow_create=True) is True
+            before, after = adapter.explain_with_hypothetical_pair(
                 "SELECT id FROM orders WHERE customer_id = 5 ORDER BY created_at DESC LIMIT 10",
                 "CREATE INDEX hypo_orders_customer_created ON orders (customer_id, created_at);",
             )
-            assert plan.root is not None
+            assert before.root is not None
+            assert after.root is not None
+            assert before.source == after.source
+            # Hypothetical indexes are session-local and always reset afterwards.
+            assert adapter.list_hypothetical_indexes() == []
         finally:
             adapter.close()
 

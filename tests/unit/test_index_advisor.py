@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from traceimpact.analysis.index_advisor import (
     _is_covered,
     _plans_for_query,
@@ -264,3 +266,256 @@ class TestHelpers:
         keys = [k for k, _ in _plans_for_query(plans, "q")]
         assert keys == ["q", "q#1", "q#2"]
         assert _plans_for_query(plans, "missing") == []
+
+class _FakeHypopgAdapter:
+    """Minimal adapter double for HypoPG advisor verification paths."""
+
+    def __init__(
+        self,
+        *,
+        status=None,
+        pairs=None,
+        pair_error=None,
+        only_single=False,
+    ):
+        self.status = status or {
+            "name": "hypopg",
+            "available": True,
+            "installed": True,
+            "installed_version": "1.4.6",
+            "default_version": "1.4.6",
+            "comment": "Hypothetical indexes for PostgreSQL",
+        }
+        self.pairs = pairs or {}
+        self.pair_error = pair_error
+        self.only_single = only_single
+        self.calls = []
+        self.single_calls = []
+
+    def list_indexes(self, table=None):
+        return []
+
+    def hypopg_status(self):
+        return dict(self.status)
+
+    def has_hypopg(self):
+        return bool(self.status.get("installed") or self.status.get("available"))
+
+    def explain_with_hypothetical_pair(self, sql, index_ddl, params=None):
+        if self.only_single:
+            raise AssertionError("pair method should not be used")
+        self.calls.append((sql, index_ddl, params))
+        if self.pair_error:
+            raise self.pair_error
+        before_cost, after_cost = self.pairs.get("costs", (100.0, 25.0))
+        after_source = self.pairs.get("after_source", "after")
+        return (
+            _make_plan(before_cost, source=sql),
+            _make_plan(after_cost, source=after_source),
+        )
+
+    def explain_with_hypothetical(self, sql, index_ddl, params=None):
+        self.single_calls.append((sql, index_ddl, params))
+        if self.pair_error:
+            raise self.pair_error
+        before_cost, after_cost = self.pairs.get("costs", (100.0, 25.0))
+        return _make_plan(after_cost, source="after")
+
+
+def _make_plan(cost: float, *, source=None, rows: float = 1000.0):
+    from traceimpact.models.plan import PlanIR, PlanNode
+
+    return PlanIR(
+        root=PlanNode(
+            node_type="Seq Scan",
+            relation_name="orders",
+            plan_rows=rows,
+            total_cost=cost,
+        ),
+        source=source,
+    )
+
+
+class TestHypoPGVerification:
+    def test_installed_hypopg_verifies_candidates_with_before_after_costs(self):
+        query = make_query(
+            "q",
+            "SELECT id FROM orders WHERE customer_id = :cid ORDER BY created_at DESC LIMIT 10",
+        )
+        plan = _make_plan(100.0, source=query.sql)
+        adapter = _FakeHypopgAdapter(
+            pairs={"costs": (200.0, 40.0)},
+        )
+        report = recommend_indexes(
+            [query],
+            plans={"q": plan},
+            adapter=adapter,
+            existing_indexes=[],
+            params_by_query={"q": {"cid": 7}},
+        )
+        assert report.recommendations
+        assert adapter.calls
+        for rec in report.recommendations:
+            assert rec.hypothetical_tested is True
+            assert rec.read_cost_before == 200.0
+            assert rec.read_cost_after == 40.0
+            assert rec.estimated_read_improvement_pct == 80.0
+            assert rec.metadata["hypopg_hypothetical_only"] is True
+            assert rec.metadata["hypopg_query_id"] == "q"
+        # Params are forwarded to the pair checker.
+        assert all(call[2] == {"cid": 7} for call in adapter.calls)
+        notes = " ".join(report.notes)
+        assert "HypoPG 1.4.6 verified" in notes
+        assert "no physical indexes were created" in notes
+        assert "verified" in notes.lower()
+
+    def test_available_but_not_enabled_does_not_claim_verification(self):
+        query = make_query("q", "SELECT id FROM orders WHERE customer_id = :cid")
+        plan = _make_plan(100.0, source=query.sql)
+        adapter = _FakeHypopgAdapter(
+            status={
+                "name": "hypopg",
+                "available": True,
+                "installed": False,
+                "installed_version": None,
+                "default_version": "1.4.6",
+            }
+        )
+        report = recommend_indexes([query], plans={"q": plan}, adapter=adapter, existing_indexes=[])
+        assert adapter.calls == []
+        assert all(not r.hypothetical_tested for r in report.recommendations)
+        notes = " ".join(report.notes)
+        assert "available on the server but is not enabled" in notes
+        assert "heuristic" in notes
+        assert "verified" not in notes.lower()
+
+    def test_missing_hypopg_notes_are_truthful(self):
+        query = make_query("q", "SELECT id FROM orders WHERE customer_id = :cid")
+        adapter = _FakeHypopgAdapter(
+            status={
+                "name": "hypopg",
+                "available": False,
+                "installed": False,
+                "installed_version": None,
+                "default_version": None,
+            }
+        )
+        report = recommend_indexes([query], adapter=adapter, existing_indexes=[])
+        notes = " ".join(report.notes)
+        assert "not available/installed" in notes
+        assert "heuristic" in notes
+        assert "verified" not in notes.lower()
+
+    def test_unsupported_gin_candidate_is_not_sent_to_hypopg(self):
+        query = make_query("q", "SELECT id FROM products WHERE name ILIKE '%widget%'")
+        plan = _make_plan(100.0, source=query.sql)
+        adapter = _FakeHypopgAdapter()
+        report = recommend_indexes([query], plans={"q": plan}, adapter=adapter, existing_indexes=[])
+        assert [r.method for r in report.recommendations] == ["gin"]
+        rec = report.recommendations[0]
+        assert rec.hypothetical_tested is False
+        assert "unsupported access method 'gin'" in rec.metadata["hypopg_skipped_reason"]
+        assert adapter.calls == []
+        notes = " ".join(report.notes)
+        assert "skipped for 1 candidate" in notes
+        assert "verified" not in notes.lower()
+
+    def test_hypopg_failure_falls_back_to_heuristics_with_error_note(self):
+        query = make_query("q", "SELECT id FROM orders WHERE customer_id = :cid")
+        plan = _make_plan(100.0, source=query.sql)
+        adapter = _FakeHypopgAdapter(pair_error=RuntimeError("hypopg_create_index failed"))
+        report = recommend_indexes([query], plans={"q": plan}, adapter=adapter, existing_indexes=[])
+        assert report.recommendations
+        for rec in report.recommendations:
+            assert rec.hypothetical_tested is False
+            assert "hypopg_create_index failed" in rec.metadata["hypopg_error"]
+        notes = " ".join(report.notes)
+        assert "verification failed" in notes
+        assert "heuristic estimates were kept" in notes
+        assert "verified" not in notes.lower()
+
+    def test_multiple_queries_candidates_and_repeated_recommendations(self):
+        q1 = make_query("q1", "SELECT id FROM orders WHERE customer_id = :cid")
+        q2 = make_query("q2", "SELECT id FROM orders WHERE status = :status AND total > :total")
+        plans = {
+            "q1": _make_plan(50.0, source=q1.sql),
+            "q2": _make_plan(80.0, source=q2.sql),
+        }
+        adapter = _FakeHypopgAdapter(pairs={"costs": (100.0, 50.0)})
+        first = recommend_indexes(
+            [q1, q2],
+            plans=plans,
+            adapter=adapter,
+            existing_indexes=[],
+            params_by_query={"q1": {"cid": 1}, "q2": {"status": "paid", "total": 10}},
+        )
+        second = recommend_indexes(
+            [q1, q2],
+            plans=plans,
+            adapter=adapter,
+            existing_indexes=[],
+            params_by_query={"q1": {"cid": 1}, "q2": {"status": "paid", "total": 10}},
+        )
+        assert len(first.recommendations) >= 2
+        assert all(r.hypothetical_tested for r in first.recommendations)
+        assert [r.sql for r in first.recommendations] == [r.sql for r in second.recommendations]
+        # Each recommendation is checked at least once, and repeated runs stay stable.
+        assert len(adapter.calls) >= len(first.recommendations)
+        assert len(second.recommendations) == len(first.recommendations)
+
+    def test_partial_and_expression_candidates_are_generated_and_verified(self):
+        partial_query = make_query(
+            "partial",
+            "SELECT id FROM orders WHERE status = 'paid' ORDER BY created_at DESC LIMIT 20",
+        )
+        expr_query = make_query("expr", "SELECT id FROM orders WHERE lower(email) = :email")
+        plans = {
+            "partial": _make_plan(100.0, source=partial_query.sql),
+            "expr": _make_plan(100.0, source=expr_query.sql),
+        }
+        adapter = _FakeHypopgAdapter(pairs={"costs": (100.0, 20.0)})
+        report = recommend_indexes(
+            [partial_query, expr_query],
+            plans=plans,
+            adapter=adapter,
+            existing_indexes=[],
+        )
+        partials = [r for r in report.recommendations if r.predicate]
+        expressions = [r for r in report.recommendations if r.expressions]
+        assert partials, [r.sql for r in report.recommendations]
+        assert any("WHERE status = 'paid'" in r.sql for r in partials)
+        assert all(r.hypothetical_tested for r in partials)
+        assert expressions, [r.sql for r in report.recommendations]
+        assert any("lower(email)" in r.sql for r in expressions)
+        assert all(r.hypothetical_tested for r in expressions)
+        checked_ddls = [ddl for _, ddl, _ in adapter.calls]
+        assert any("WHERE status = 'paid'" in sql for sql in checked_ddls)
+        assert any("lower(email)" in sql for sql in checked_ddls)
+
+    def test_single_plan_fallback_adapter_still_uses_fresh_captured_cost(self):
+        query = make_query("q", "SELECT id FROM orders WHERE customer_id = :cid")
+        plan = _make_plan(150.0, source=query.sql)
+        adapter = _FakeHypopgAdapter(only_single=True)
+        adapter.explain_with_hypothetical_pair = None  # type: ignore[assignment]
+        report = recommend_indexes([query], plans={"q": plan}, adapter=adapter, existing_indexes=[])
+        assert report.recommendations
+        assert adapter.single_calls
+        for rec in report.recommendations:
+            assert rec.hypothetical_tested is True
+            assert rec.read_cost_before == 150.0
+            assert rec.read_cost_after == 25.0
+            assert rec.estimated_read_improvement_pct == pytest.approx(83.33, abs=0.01)
+
+    def test_none_parameters_are_omitted_when_calling_hypopg(self):
+        query = make_query("q", "SELECT id FROM orders WHERE customer_id = :cid")
+        plan = _make_plan(100.0, source=query.sql)
+        adapter = _FakeHypopgAdapter()
+        recommend_indexes(
+            [query],
+            plans={"q": plan},
+            adapter=adapter,
+            existing_indexes=[],
+            params_by_query={"q": {"cid": 5, "unused": None}},
+        )
+        assert adapter.calls
+        assert all(call[2] == {"cid": 5} for call in adapter.calls)

@@ -291,8 +291,8 @@ def run_benchmark(
     def execute_against(dsn: str, isolation_mode: str) -> None:
         log: list[str] = []
         setup_adapter = make_adapter(dsn)
-        setup_adapter.connect()
         try:
+            setup_adapter.connect()
             if should_migrate:
                 apply_migrations(setup_adapter, config, log=log)
             for index, size in enumerate(sizes):

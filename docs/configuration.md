@@ -55,6 +55,9 @@ CI without exporting them manually.
 | `DATABASE_URL` | all database commands | Last-resort fallback database URL. |
 | `TRACEIMPACT_DATASET_SIZE` | seed scripts | Requested dataset size for the current isolated run. |
 | `TRACEIMPACT_TEST_DATABASE_URL` | integration tests | PostgreSQL maintenance URL for `tests/integration`. |
+| `TRACEIMPACT_REQUIRE_HYPOPG` | integration tests | When `1`/`true`, missing PostgreSQL/HypoPG fails the HypoPG tests instead of skipping (set by the CI HypoPG job). |
+| `TRACEIMPACT_REQUIRE_DOCKER` | integration tests | When `1`/`true`, unavailable Docker fails the Docker isolation tests instead of skipping (set by the CI Docker job). |
+| `TRACEIMPACT_TEST_DOCKER_IMAGE` | Docker tests | Image used by `tests/integration/test_docker_isolation.py` (default `postgres:16`). |
 | `GITHUB_ACTIONS`, `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY`, `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_BASE_REF`, `GITHUB_HEAD_REF`, `GITHUB_SERVER_URL`, `GITHUB_API_URL`, `GITHUB_RUN_ID`, `GITHUB_ACTOR` | `check` | GitHub Actions / PR context detection. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `check` | Token used to publish the Check run and PR comment. |
 | `GITLAB_CI`, `CI_SERVER_NAME`, `CI_SERVER_URL`, `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_PROJECT_PATH`, `CI_COMMIT_SHA`, `CI_COMMIT_REF_NAME`, `CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`, `CI_PIPELINE_SOURCE`, `GITLAB_USER_LOGIN` | `check` | GitLab CI / merge-request context detection. |
@@ -315,14 +318,79 @@ generated configs when a C#/.NET project is detected.
 | Mode | How the database is prepared | Requires | When to use |
 |---|---|---|---|
 | `scratch` | Creates `traceimpact_<random>` on the same server via the maintenance DB (`isolation.database`), applies migrations + seed, drops the DB afterwards (terminating sessions first). | `CREATEDB` privilege on the maintenance DB. | Default. Fast, local, works with a normal PostgreSQL install. |
-| `docker` | `docker run -d --rm` with `docker_image`, random host port, waits for readiness, removes the container afterwards. | Docker daemon and the image (pulled on first use). | Complete version isolation, no `CREATEDB` needed on your server. |
+| `docker` | Starts an ephemeral `docker_image` container (default `postgres:16`) with `docker run -d` (no `--rm`), a random loopback port and a per-session random `POSTGRES_PASSWORD` passed through the container environment. Waits with bounded startup/port/readiness timeouts, reports redacted diagnostics on failure, and force-removes the container (`docker rm -f`) on success, errors and interruption. | Docker CLI and a running daemon; the image is pulled on first use (or must already exist locally). | Complete version isolation, no `CREATEDB` needed on your server. |
 | `none` | Uses the configured database as-is; migrations and seed are skipped unless `benchmarks.setup_target: true`. | — | Benchmarking a staging/replica database or a database you manage yourself. |
 
-`keep: true` leaves the scratch database or container in place after the run
-so you can inspect it; the name is printed in the run output. `--no-isolation`
-on a command forces `none` for that invocation. `TRACEIMPACT_DATABASE_URL` must
-point at a maintenance database (e.g. `postgres`) when using `scratch`, because
-TraceImpact creates the throw-away database on the same server.
+`keep: true` leaves the scratch database or ready container in place after the
+run so you can inspect it; the name/container id is printed in the run output
+for debugging. Startup failures always remove the failed container even with
+`keep: true`. `--no-isolation` on a command forces `none` for that invocation.
+`TRACEIMPACT_DATABASE_URL` must point at a maintenance database (e.g. `postgres`)
+when using `scratch`, because TraceImpact creates the throw-away database on
+the same server. In `docker` mode the configured database URL is never touched
+(migrations, seed, benchmarks and scratch databases all run inside the
+container).
+
+#### Docker isolation requirements and troubleshooting
+
+- Verify `docker version` and `docker info` succeed for **Linux** containers;
+  on Docker Desktop this requires a working WSL 2 backend on Windows or a
+  running VM on macOS (`com.docker.service` must be running on Windows).
+- If the image is not present locally, pull it first:
+  `docker pull postgres:16` (or set `isolation.docker_image`). A missing image
+  fails startup with a diagnostic that includes the `docker pull` hint.
+- The `docker run` invocation is bounded by at least 60 seconds (or
+  `isolation.startup_timeout_s` if higher, allowing for first-time image pull);
+  port discovery and PostgreSQL readiness share the
+  `isolation.startup_timeout_s` budget (default 60 seconds). Failure messages
+  include redacted container log/inspect diagnostics; credentials are never
+  printed.
+- `traceimpact doctor` reports Docker CLI/daemon availability and the exact
+  reason Docker is unavailable (for example a stopped daemon or WSL update
+  requirement). Docker is optional: `scratch` and `none` modes work without it.
+- Cleanup failures are reported explicitly and never mask the original run
+  error; `isolation.keep: true` keeps a ready container for inspection (remove
+  it manually with `docker rm -f <id>`).
+
+#### HypoPG (optional hypothetical-index verification)
+
+HypoPG is an optional PostgreSQL extension used by `traceimpact index
+recommend` (and the index advisor API) to validate candidate indexes without
+building them. TraceImpact never creates permanent indexes on user databases.
+
+- **Detection:** `doctor` and the advisor distinguish server *availability*
+  (`pg_available_extensions`) from *installed* state (`pg_extension`).
+  HypoPG 1.x is expected; supported hypothetical access methods are `btree`
+  (default), `brin`, `hash` and `bloom`. GIN/GiST/SP-GiST are rejected before
+  calling HypoPG.
+- **Installation:** install the distro/package extension on the PostgreSQL
+  server (for example `postgresql-16-hypopg` on Ubuntu/Debian) or build it from
+  the official <https://github.com/HypoPG/hypopg> instructions and restart
+  PostgreSQL. It is not a Python dependency and is not required for core
+  functionality.
+- **Enablement:** in throw-away `scratch`/`docker` isolation, `index recommend`
+  may run `CREATE EXTENSION IF NOT EXISTS hypopg` in the isolated database
+  only. It never runs `CREATE EXTENSION` against a user database; if HypoPG is
+  available but not installed there, verification is skipped with an explicit
+  note and heuristic recommendations are returned. Use `--no-hypopg` to skip
+  verification explicitly.
+- **Verification semantics:** each candidate is created as a hypothetical index
+  with `hypopg_create_index()` (DDL parsed and validated, passed as a bound
+  parameter), fresh before/after `EXPLAIN` plans are compared, and
+  hypothetical indexes are always reset (`hypopg_reset()`) before and after,
+  including on errors. `hypopg` indexes are session-local and never physical;
+  reports label them as hypothetical and include explicit notes when
+  verification was unavailable, skipped or failed.
+- **Compatibility:** PostgreSQL 13–16 is supported when the matching HypoPG
+  build is installed. The CI `postgres-hypopg` job runs PostgreSQL 16 with the
+  distro HypoPG package and sets `TRACEIMPACT_REQUIRE_HYPOPG=1` so missing
+  extension coverage fails the job instead of skipping.
+- **Troubleshooting:** `hypopg` not listed in `pg_available_extensions` means
+  the server package is not installed on the server; available but not
+  installed on a user database means TraceImpact will not create it there
+  (run in `scratch`/`docker` isolation or install it manually on a disposable
+  database). Unsupported access methods produce a skipped candidate with an
+  explanatory note instead of a backend error.
 
 ### `ci`
 
