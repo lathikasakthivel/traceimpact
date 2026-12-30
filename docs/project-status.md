@@ -520,10 +520,12 @@ Ordered roughly by impact on users and on the testing phase.
   `pyflakes` is the enforced linter.
 - Demo reports in `demo/reports/` are generated artifacts and should be
   refreshed before handoff/publishing (the directory is gitignored).
-- `README.md`, `pyproject.toml`, `.github/ISSUE_TEMPLATE/config.yml`,
-  `src/traceimpact/config.py` and docs reference `OWNER`/`<owner>/traceimpact`
-  placeholders for the eventual repository URL; the public owner/name is not
-  yet confirmed and must be replaced before pushing or publishing.
+- The approved public repository identity is `lathikasakthivel/traceimpact`
+  (`https://github.com/lathikasakthivel/traceimpact`). Current-facing URLs in
+  `README.md`, `pyproject.toml`, `.github/ISSUE_TEMPLATE/config.yml`,
+  `src/traceimpact/config.py`, workflow examples and release docs use that URL;
+  pre-approval placeholder notes in historical reports are retained for audit
+  context.
 
 ---
 

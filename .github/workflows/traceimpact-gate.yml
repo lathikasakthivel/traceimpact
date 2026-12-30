@@ -8,12 +8,12 @@
 #     pull-requests: write
 #   jobs:
 #     performance:
-#       uses: <owner>/traceimpact/.github/workflows/traceimpact-gate.yml@main
+#       uses: lathikasakthivel/traceimpact/.github/workflows/traceimpact-gate.yml@main
 #       with:
 #         config: traceimpact.yml
 #         baseline: main
 #         baseline-file: .traceimpact-baselines/main.json
-#         install-spec: "git+https://github.com/<owner>/traceimpact@main"
+#         install-spec: "git+https://github.com/lathikasakthivel/traceimpact@main"
 #
 # What it does:
 #   1. starts a throw-away PostgreSQL service container;

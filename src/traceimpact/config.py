@@ -411,7 +411,7 @@ def load_config(path: Optional[str | Path] = None, *, required: bool = False) ->
 def default_config_yaml() -> str:
     """Template written by ``traceimpact init``."""
     return """\
-# TraceImpact configuration — replace OWNER with your repository owner: https://github.com/OWNER/traceimpact
+# TraceImpact configuration — https://github.com/lathikasakthivel/traceimpact
 project: my-app
 
 database:

@@ -51,14 +51,11 @@ dependencies = [
 api = ["fastapi>=0.110", "uvicorn>=0.29"]
 dev = ["pytest>=8.0", "pytest-cov>=5.0", "pyflakes>=3.2"]
 
-# Placeholder URLs: replace OWNER with the confirmed GitHub owner/org before
-# creating the public repository or publishing to PyPI (see
-# docs/brand/traceimpact-migration-report.md and docs/release/0.5.0-public-release-checklist.md).
 [project.urls]
-Homepage = "https://github.com/OWNER/traceimpact"
-Repository = "https://github.com/OWNER/traceimpact"
-Issues = "https://github.com/OWNER/traceimpact/issues"
-Changelog = "https://github.com/OWNER/traceimpact/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/lathikasakthivel/traceimpact"
+Repository = "https://github.com/lathikasakthivel/traceimpact"
+Issues = "https://github.com/lathikasakthivel/traceimpact/issues"
+Changelog = "https://github.com/lathikasakthivel/traceimpact/blob/main/CHANGELOG.md"
 
 [project.scripts]
 traceimpact = "traceimpact.cli.main:cli"

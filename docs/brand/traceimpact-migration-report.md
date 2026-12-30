@@ -7,7 +7,13 @@
 **Original Stage 5 ancestry:** `15440b757d14cf158c29de5553fcc2582f9935f9`
 (preserved; no commit amended, squashed or rewritten).  
 **Migration workflow:** in-place source rename on existing history; no fresh
-repository, no force-push and no remote/tag created.
+repository, no force-push and no remote/tag created.  
+**Post-approval note (2026-12-30):** the owner later confirmed the public
+destination `https://github.com/lathikasakthivel/traceimpact`; current-facing
+`OWNER` / `<owner>` placeholders were replaced on top of the preserved history.
+References to placeholders in this report and the pre-rename acceptance report
+are retained as historical pre-approval records (see
+[0.5.0 external validation report](../release/0.5.0-external-validation-report.md)).
 
 Companion documents:
 [0.5.0 external validation report](../release/0.5.0-external-validation-report.md),
@@ -54,13 +60,14 @@ of repository creation and PyPI publication.
 | Web/product search | No exact match for this product was observed; adjacent database-observability products exist. | Category is competitive; no uniqueness/clearance claim is made. |
 | Trademark databases | Search was inconclusive/not a formal clearance search. | **Unverified**; obtain professional clearance before commercial branding claims. |
 
-**Repository URL policy:** because the owner/org is unconfirmed, all
-public-facing URLs (`pyproject.toml` `[project.urls]`, issue-template links,
-the generated config template header, README/docs examples and release
-metadata) use explicit `https://github.com/OWNER/traceimpact` or
-`<owner>/traceimpact` placeholders. `README.md`, `docs/migration.md`, the release
-notes and the checklist state that these are placeholders. Nothing was pushed
-or published.
+**Repository URL policy at migration time:** because the owner/org was
+unconfirmed during the migration, public-facing URLs (`pyproject.toml`
+`[project.urls]`, issue-template links, the generated config template header,
+README/docs examples and release metadata) initially used explicit
+`https://github.com/OWNER/traceimpact` or `<owner>/traceimpact` placeholders.
+Following owner approval of `https://github.com/lathikasakthivel/traceimpact`,
+current-facing placeholders were replaced (see the post-approval note above).
+Nothing was pushed or published during the migration itself.
 
 ## 3. Source, packaging and documentation migration
 
@@ -168,6 +175,8 @@ not presented as post-rename evidence.
 
 1. Confirm exact GitHub owner/org and repository name (`OWNER/traceimpact`);
    replace placeholder URLs in the files listed in the release checklist.
+   **Resolved 2026-12-30:** owner/repository confirmed as
+   `lathikasakthivel/traceimpact`; current-facing placeholders replaced.
 2. Confirm GitHub authentication/permissions and approve repository creation,
    push and any branch/tag operations (no remote exists now).
 3. Confirm PyPI ownership/pending trusted publisher for `traceimpact`

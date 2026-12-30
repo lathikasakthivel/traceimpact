@@ -211,7 +211,7 @@ jobs:
       - name: Check out TraceImpact
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: <owner>/traceimpact
+          repository: lathikasakthivel/traceimpact
           ref: main
           path: .traceimpact-action
           persist-credentials: false
@@ -274,13 +274,13 @@ permissions:
 
 jobs:
   performance:
-    uses: <owner>/traceimpact/.github/workflows/traceimpact-gate.yml@main
+    uses: lathikasakthivel/traceimpact/.github/workflows/traceimpact-gate.yml@main
     with:
       mode: check
       config: traceimpact.yml
       baseline: main
       baseline-file: .traceimpact-baselines/main.json
-      install-spec: "git+https://github.com/<owner>/traceimpact@main"
+      install-spec: "git+https://github.com/lathikasakthivel/traceimpact@main"
       fail-on: warning
       report-dir: reports
 ```

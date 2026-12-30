@@ -222,8 +222,8 @@ dependencies.
 `pyproject.toml` reads the version dynamically from `src/traceimpact/version.py`
 (PEP 440). To prepare a release:
 
-1. Confirm the GitHub owner/repository identity and replace the `OWNER` /
-   `<owner>` placeholders in `pyproject.toml`, `.github/ISSUE_TEMPLATE/config.yml`,
+1. Confirm the GitHub owner/repository identity (`lathikasakthivel/traceimpact`)
+   still matches `pyproject.toml`, `.github/ISSUE_TEMPLATE/config.yml`,
    `src/traceimpact/config.py`, `README.md`, `CHANGELOG.md`, workflow examples
    and release docs.
 2. Update `__version__` in `src/traceimpact/version.py`, `CHANGELOG.md` and docs.

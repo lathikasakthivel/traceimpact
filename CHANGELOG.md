@@ -50,11 +50,12 @@ not a production-readiness claim.
   the legacy shim/entry points and separates PyPI publishing/GitHub release
   behind explicit tags/environments. No tag, push or publish was performed
   during this migration.
-- **Repository URL placeholder:** public repository owner/name is not yet
-  confirmed; `pyproject.toml`, docs, templates and issue links use explicit
-  `OWNER` / `<owner>` placeholders until the owner approves the exact identity.
-  See [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md)
-  and [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md).
+- **Public repository identity:** the approved public home is
+  `https://github.com/lathikasakthivel/traceimpact`; `pyproject.toml`, docs,
+  templates, issue links, the generated config header and workflow examples use
+  that URL (no `OWNER` / `<owner>` placeholders remain in current-facing files).
+  Historical pre-approval notes remain in the migration/validation reports and
+  pre-rename acceptance report.
 
 ### Added
 
@@ -477,9 +478,9 @@ validated; final end-to-end acceptance testing pending.
   attribution, CLI, API) and live PostgreSQL integration suite.
 - **License:** MIT.
 
-[Unreleased]: https://github.com/OWNER/traceimpact/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.5.0
-[0.4.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.4.0
-[0.3.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.3.0
-[0.2.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.2.0
-[0.1.0]: https://github.com/OWNER/traceimpact/releases/tag/v0.1.0
+[Unreleased]: https://github.com/lathikasakthivel/traceimpact/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/lathikasakthivel/traceimpact/releases/tag/v0.5.0
+[0.4.0]: https://github.com/lathikasakthivel/traceimpact/releases/tag/v0.4.0
+[0.3.0]: https://github.com/lathikasakthivel/traceimpact/releases/tag/v0.3.0
+[0.2.0]: https://github.com/lathikasakthivel/traceimpact/releases/tag/v0.2.0
+[0.1.0]: https://github.com/lathikasakthivel/traceimpact/releases/tag/v0.1.0

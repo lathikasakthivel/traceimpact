@@ -77,7 +77,8 @@ def test_migrate_dry_run_and_apply_preserve_originals(tmp_path: Path):
     assert "${TRACEIMPACT_DATABASE_URL" in new_text
     assert "postgresql://postgres@localhost:5432/planguard_demo" in new_text
     assert "traceimpact-report.html" in new_text
-    assert "https://github.com/OWNER/traceimpact" in new_text
+    assert "https://github.com/lathikasakthivel/traceimpact" in new_text
+    assert "OWNER" not in new_text
     assert "github.com/traceimpact/traceimpact" not in new_text
     assert "planguard-report" not in new_text
     assert ".planguard/planguard.db" not in new_text

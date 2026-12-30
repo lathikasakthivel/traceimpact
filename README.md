@@ -23,8 +23,7 @@ the only metadata store is a SQLite file in your project
 > [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md)
 > and [docs/project-status.md](docs/project-status.md). Live Docker/HypoPG,
 > GitHub/GitLab publishing, hosted CI and PyPI publication remain unverified
-> externally; public repository identity and PyPI ownership must be confirmed
-> before any push or publish.
+> externally; PyPI ownership must be confirmed before any package publication.
 
 ---
 
@@ -428,7 +427,7 @@ jobs:
       - name: Check out TraceImpact (composite action installs from its checkout)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: <owner>/traceimpact
+          repository: lathikasakthivel/traceimpact
           ref: main
           path: .traceimpact-action
           persist-credentials: false

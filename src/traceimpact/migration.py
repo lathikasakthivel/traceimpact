@@ -78,7 +78,7 @@ def _migrated_config_text(text: str) -> str:
         ("# PlanGuard configuration", "# TraceImpact configuration"),
         (
             "https://github.com/planguard/planguard",
-            "https://github.com/OWNER/traceimpact",
+            "https://github.com/lathikasakthivel/traceimpact",
         ),
     )
     for old, new in replacements:
