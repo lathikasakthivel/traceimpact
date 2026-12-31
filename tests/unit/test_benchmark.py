@@ -517,6 +517,29 @@ class TestRunBenchmarkSafety:
             "INSERT INTO t VALUES (1);",
         ]
 
+    @pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+    def test_isolated_run_closes_adapter_and_exits_isolation_when_setup_fails(
+        self, tmp_path, monkeypatch, error_type
+    ):
+        config = self._setup(tmp_path, dataset_sizes=[1000])
+        adapter = FakeAdapter(dsn="postgresql://fake/isolated")
+        isolation = _FakeIsolation()
+
+        def fail_script(sql_text):
+            adapter.scripts.append(sql_text)
+            raise error_type("migration interrupted")
+
+        adapter.execute_script = fail_script  # type: ignore[method-assign]
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_isolation", lambda cfg, dsn: isolation)
+        monkeypatch.setattr("traceimpact.benchmark.orchestrator.create_adapter", lambda dsn, **kw: adapter)
+
+        with pytest.raises(error_type, match="migration interrupted"):
+            run_benchmark(config, [make_query()], dsn_override="postgresql://fake/target", use_isolation=True)
+
+        assert adapter.connected and adapter.closed
+        assert isolation.entered and isolation.exited
+        assert adapter.scripts == ["CREATE TABLE t (id int);"]
+
     def test_missing_database_url_raises_configuration_error(self, monkeypatch):
         monkeypatch.delenv("TRACEIMPACT_DATABASE_URL", raising=False)
         monkeypatch.delenv("DATABASE_URL", raising=False)

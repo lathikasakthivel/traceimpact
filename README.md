@@ -18,8 +18,9 @@ the only metadata store is a SQLite file in your project
 > PlanGuard acceptance testing and post-rename TraceImpact validation are
 > complete with documented limitations. `0.5.1` hardens Docker isolation
 > lifecycle/cleanup/diagnostics and HypoPG detection/EXPLAIN/index-advisor
-> verification, with dedicated hosted CI jobs for live Docker isolation and
-> PostgreSQL 16 + HypoPG. See [docs/release/0.5.1-validation-report.md](docs/release/0.5.1-validation-report.md),
+> verification, with a hosted CI PostgreSQL 13-16 integration matrix and
+> dedicated required-mode jobs for live Docker isolation and PostgreSQL 16 +
+> HypoPG. See [docs/release/0.5.1-validation-report.md](docs/release/0.5.1-validation-report.md),
 > [docs/release/0.5.0-acceptance-report.md](docs/release/0.5.0-acceptance-report.md),
 > [docs/brand/traceimpact-migration-report.md](docs/brand/traceimpact-migration-report.md),
 > [docs/release/0.5.0-external-validation-report.md](docs/release/0.5.0-external-validation-report.md)

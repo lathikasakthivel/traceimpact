@@ -180,6 +180,36 @@ def test_docker_session_cleans_up_after_body_exception(monkeypatch):
     assert any(cmd[:3] == ["docker", "rm", "-f"] and cmd[-1] == "container123" for cmd, _ in log)
 
 
+def test_docker_session_cleans_up_on_keyboard_interrupt(monkeypatch):
+    monkeypatch.setattr(iso, "docker_available", lambda: True)
+    log = []
+    monkeypatch.setattr(iso, "_run_subprocess", _docker_success_runner(log))
+    monkeypatch.setattr(iso.psycopg2, "connect", lambda dsn, connect_timeout=0: _FakeConn())
+
+    with pytest.raises(KeyboardInterrupt):
+        with DockerIsolation(_config(), "postgresql://u@h/db").session():
+            raise KeyboardInterrupt()
+
+    assert any(cmd[:3] == ["docker", "rm", "-f"] and cmd[-1] == "container123" for cmd, _ in log)
+
+
+def test_docker_cleanup_failure_does_not_mask_keyboard_interrupt(monkeypatch):
+    monkeypatch.setattr(iso, "docker_available", lambda: True)
+    log = []
+    monkeypatch.setattr(
+        iso,
+        "_run_subprocess",
+        _docker_success_runner(log, rm_result=lambda cmd: _completed(cmd, 1, stderr="rm failed")),
+    )
+    monkeypatch.setattr(iso.psycopg2, "connect", lambda dsn, connect_timeout=0: _FakeConn())
+
+    with pytest.raises(KeyboardInterrupt):
+        with DockerIsolation(_config(), "postgresql://u@h/db").session():
+            raise KeyboardInterrupt()
+
+    assert any(cmd[:3] == ["docker", "rm", "-f"] for cmd, _ in log)
+
+
 def test_docker_session_reports_cleanup_failure_after_success(monkeypatch):
     monkeypatch.setattr(iso, "docker_available", lambda: True)
     monkeypatch.setattr(iso, "secrets", type("S", (), {"token_hex": staticmethod(lambda n: "b" * 32)})())
@@ -483,6 +513,17 @@ def test_scratch_session_drops_database_when_body_raises(monkeypatch):
     with pytest.raises(RuntimeError, match="benchmark failed"):
         with _scratch_provider().session() as info:
             raise RuntimeError("benchmark failed")
+    assert admin.closed is True
+    assert any("DROP DATABASE" in text and info.database in text for text, _ in admin.statements)
+
+
+def test_scratch_session_drops_database_on_keyboard_interrupt(monkeypatch):
+    admin = _FakeAdmin()
+    monkeypatch.setattr(iso, "_scratch_connection", lambda dsn, timeout: admin)
+
+    with pytest.raises(KeyboardInterrupt):
+        with _scratch_provider().session() as info:
+            raise KeyboardInterrupt()
     assert admin.closed is True
     assert any("DROP DATABASE" in text and info.database in text for text, _ in admin.statements)
 

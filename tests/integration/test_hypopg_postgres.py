@@ -202,6 +202,13 @@ def test_hypopg_extension_status_install_manual_create_reset_and_non_physical(se
         physical = {idx.name for idx in adapter.list_indexes("orders")}
         assert "hypothetically_named_idx" not in physical
         assert physical == {"orders_pkey"}
+        catalog_indexes = {
+            row[0]
+            for row in adapter.execute(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'orders'"
+            )
+        }
+        assert catalog_indexes == {"orders_pkey"}
         assert adapter.execute("SELECT to_regclass('public.hypothetically_named_idx')")[0][0] is None
 
         adapter.hypopg_reset()
@@ -251,6 +258,13 @@ def test_explain_pair_for_composite_partial_and_expression_indexes(seeded_hypopg
         assert adapter.list_hypothetical_indexes() == []
         assert adapter.execute("SELECT count(*) FROM orders")[0][0] == 5000
         assert {idx.name for idx in adapter.list_indexes("orders")} == {"orders_pkey"}
+        catalog_indexes = {
+            row[0]
+            for row in adapter.execute(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'orders'"
+            )
+        }
+        assert catalog_indexes == {"orders_pkey"}
     finally:
         adapter.close()
 
@@ -270,6 +284,13 @@ def test_unsupported_access_method_is_rejected_without_touching_backend(seeded_h
         assert adapter.execute("SELECT 1")[0][0] == 1
         assert adapter.list_hypothetical_indexes() == []
         assert {idx.name for idx in adapter.list_indexes("orders")} == {"orders_pkey"}
+        catalog_indexes = {
+            row[0]
+            for row in adapter.execute(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'orders'"
+            )
+        }
+        assert catalog_indexes == {"orders_pkey"}
     finally:
         adapter.close()
 
@@ -356,6 +377,13 @@ def test_index_advisor_verifies_multiple_candidates_and_resets_hypotheticals(see
         )
         assert adapter.list_hypothetical_indexes() == []
         assert {idx.name for idx in adapter.list_indexes("orders")} == {"orders_pkey"}
+        catalog_indexes = {
+            row[0]
+            for row in adapter.execute(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'orders'"
+            )
+        }
+        assert catalog_indexes == {"orders_pkey"}
     finally:
         adapter.close()
 
